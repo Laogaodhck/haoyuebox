@@ -328,8 +328,8 @@ fn build_overlay(
     s
 }
 
-/// 查找可嵌入的系统 TrueType 字体（优先黑体，其次楷体 / 仿宋 / 等线 / 微软雅黑 / Arial）。
-pub fn load_system_font() -> Result<(Vec<u8>, String), String> {
+/// 候选系统字体（文件路径、PostScript 名称），优先黑体，其次楷体 / 仿宋 / 等线 / 微软雅黑 / Arial。
+fn font_candidates() -> Vec<(String, String)> {
     let windir = std::env::var_os("WINDIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("C:/Windows"));
@@ -353,19 +353,37 @@ pub fn load_system_font() -> Result<(Vec<u8>, String), String> {
     ] {
         files.push((fonts.join(file).display().to_string(), name.to_owned()));
     }
-    for (path, name) in files {
-        if let Ok(bytes) = std::fs::read(&path) {
-            if FontFace::parse(bytes.clone()).is_ok() {
-                return Ok((bytes, name));
-            }
+    files
+}
+
+/// 查找可嵌入的系统 TrueType 字体，优先返回能覆盖 `text` 全部非空白字符的字体；
+/// 若没有完全覆盖的字体，则返回首个可解析字体（由水印流程给出缺字提示并回退栅格模式）。
+pub fn load_system_font_for(text: &str) -> Result<(Vec<u8>, String), String> {
+    let mut first: Option<(Vec<u8>, String)> = None;
+    for (path, name) in font_candidates() {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(face) = FontFace::parse(bytes.clone()) else {
+            continue;
+        };
+        let covers = text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .all(|c| face.glyph_id(c) != 0);
+        if covers {
+            return Ok((bytes, name));
+        }
+        if first.is_none() {
+            first = Some((bytes, name));
         }
     }
-    Err("未找到可嵌入的中文字体（黑体 / 楷体 / 等线等），已回退栅格模式".to_owned())
+    first.ok_or_else(|| "未找到可嵌入的中文字体（黑体 / 楷体 / 等线等），已回退栅格模式".to_owned())
 }
 
 /// 对 PDF 全部页面叠加矢量文字水印（保留文字层），返回（新 PDF 字节, 页数）。
 pub fn apply_text_watermark(path: &Path, opts: &WatermarkOpts) -> Result<(Vec<u8>, usize), String> {
-    let (bytes, ps_name) = load_system_font()?;
+    let (bytes, ps_name) = load_system_font_for(opts.text.trim())?;
     apply_text_watermark_with(path, opts, bytes, &ps_name)
 }
 
@@ -591,7 +609,8 @@ mod tests {
 
     #[test]
     fn 矢量文字水印保留原图并嵌入字体子集() {
-        let Ok((font_bytes, ps)) = load_system_font() else {
+        let wm_text = "内部资料";
+        let Ok((font_bytes, ps)) = load_system_font_for(wm_text) else {
             return;
         };
         let img = RgbaImage::from_pixel(200, 280, Rgba([255, 255, 255, 255]));
@@ -601,7 +620,7 @@ mod tests {
         let src = dir.join("src.pdf");
         std::fs::write(&src, &pdf).unwrap();
         let opts = WatermarkOpts {
-            text: "内部资料".to_owned(),
+            text: wm_text.to_owned(),
             opacity: 1.0,
             color: [0, 0, 0],
             pos: 4,
@@ -609,7 +628,15 @@ mod tests {
             rotate: 30.0,
             ..Default::default()
         };
-        let (out, pages) = apply_text_watermark_with(&src, &opts, font_bytes, &ps).unwrap();
+        let (out, pages) = match apply_text_watermark_with(&src, &opts, font_bytes, &ps) {
+            Ok(v) => v,
+            Err(e) => {
+                // 精简/英文 Windows（含 CI）可能无中文字体：应回退栅格模式而非崩溃
+                assert!(e.contains("回退栅格模式"), "意外错误: {e}");
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+        };
         assert_eq!(pages, 1);
         assert!(out.starts_with(b"%PDF-"));
         let text = String::from_utf8_lossy(&out);
