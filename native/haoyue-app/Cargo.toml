@@ -1,0 +1,30 @@
+[package]
+name = "haoyue-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "浩玥工具箱 Rust 原生桌面端"
+
+[[bin]]
+name = "haoyue-toolbox"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.32"
+egui = "0.32"
+haoyue-core = { path = "../haoyue-core" }
+image = "0.25.10"
+lopdf = "0.35"
+rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_Storage_Xps",
+    "Win32_Globalization",
+] }

@@ -2,7 +2,7 @@
   "name": "haoyue-idphoto",
   "productName": "浩玥工具箱",
   "version": "1.11.4",
-  "description": "浩玥工具箱 - 纯本地离线证件照制作工具（AI 人像分割 / 换底 / 排版打印 / 批量打印 / 压缩解压）",
+  "description": "浩玥工具箱 - 纯本地离线证件照与文档工具箱（AI 人像分割 / 换底 / 排版打印 / 批量处理 / OCR / PDF / 压缩解压；含 Electron 版与 Rust 原生版）",
   "main": "electron/main.js",
   "author": "laogao <846193@qq.com>",
   "license": "MIT",

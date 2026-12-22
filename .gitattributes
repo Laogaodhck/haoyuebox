@@ -1,7 +1,9 @@
 * text=auto
 
-# Windows 批处理必须保持 CRLF
+# Windows 批处理与安装/打包脚本保持 CRLF
 *.bat text eol=crlf
+*.ps1 text eol=crlf
+*.nsi text eol=crlf
 
 # 二进制资源禁止换行转换
 *.png binary
@@ -9,3 +11,4 @@
 *.jpg binary
 *.wasm binary
 *.tflite binary
+*.onnx binary

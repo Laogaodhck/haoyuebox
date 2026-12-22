@@ -7,9 +7,13 @@
 不调用任何后端服务或外部 API——照片与文档不出本机，断网可用。OCR 默认使用
 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取自 Umi-OCR，
 [按需下载](https://github.com/Laogaodhck/haoyuebox/releases/download/ocr-engine-2.1.5/haoyue-ocr-engine-2.1.5.zip)
-后离线运行），未下载时自动回退内置 Tesseract。
+后离线运行），Electron 版未下载时自动回退内置 Tesseract（Rust 原生端仅使用 RapidOCR）。
+桌面端提供两套实现：**Electron 版**（`electron/` + `js/`，另有 Win7 兼容包与浏览器版）与
+**Rust 原生版**（`native/`，单一 exe、无 Chromium，功能与 Electron 版对齐，并补充若干原生能力）。
 
 ## 功能
+
+以下为两套桌面端共同具备的能力（部分能力的实现机制不同，见「Rust 原生桌面版」）：
 
 | 模块 | 能力 |
 | --- | --- |
@@ -20,7 +24,7 @@
 | **压缩工具** | 7z / ZIP 压缩（密码、加密文件名、四档等级、分卷）· 16 种格式解压 · 压缩包内容浏览 · 压缩包图标关联 |
 | **系统工具** | 网络检测 · 添加打印机（向导 / 测试页）· 设置（主题、启动页、备份恢复、诊断日志导出） |
 
-已具备的横向能力：
+Electron 版横向能力（原生端对应能力与差异见 [docs/native-rust.md](docs/native-rust.md)）：
 
 - **长任务可取消**：OCR、文档加水印、文档转换、PDF 工具运行中可随时取消；已完成的文件与页面保留，运行期参数控件自动锁定，避免中途改设置导致结果不一致。
 - **文档五页统一拖放**：OCR / 加水印 / 转换 / PDF 工具 / 阅读器均可把文件拖到页面任意位置导入，统一虚线高亮与类型过滤提示。
@@ -30,7 +34,7 @@
 
 ## 使用
 
-### 桌面版（推荐）
+### Electron 桌面版（推荐）
 
 从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载安装：
 
@@ -46,9 +50,28 @@ KB4474419 SHA-2 与 KB2999226 UCRT 更新）。Win7 兼容包基于已停止维�
 **应用内更新**：设置 → 关于 → 「检查更新」，手动触发（联网仅发生在点击后）。安装版可检查 → 下载（进度条）→ 安装并重启；
 便携版与浏览器版降级为「打开发布页」手动下载。安装包未签名，Windows SmartScreen 提示时选「更多信息 → 仍要运行」。
 
+### Rust 原生桌面版（native/）
+
+Windows 10/11 x64 的独立原生实现（Rust + egui/eframe 0.32），单一 exe、不依赖 Chromium / Node。
+功能与 Electron 版对齐（照片 / 排版 / 批量 / 文档 / 压缩 / 系统六模块，含 PDF 阅读器、文档打印队列、水印、
+拖放与列表缩略图等），并额外提供 PDF 旋转 ±90°、设置备份与恢复、导出诊断日志、打开数据目录、
+添加打印机向导、批量打印行内逐张旋转。
+
+- **产物**（`release-rust/`，由 `native/build-release.ps1` 或发布流水线生成）：
+  `haoyue-toolbox-Setup-<版本>.exe`（NSIS 安装版，装到 `%LOCALAPPDATA%\Programs\浩玥工具箱`，用户级不写系统目录）
+  与 `haoyue-toolbox-<版本>-portable.zip`（便携包：exe + `models/` + `bin/`）。
+  新版本由发布流水线随同一 Release 上传，资产名为 `haoyue-toolbox-*`（与 Electron 版 `haoyue-idphoto-*` 区分）。
+- **依赖**：7z 随包；OCR 引擎按需下载（共用同一 RapidOCR-json 精简包）；PDF 渲染使用 Win10/11 自带的
+  `Windows.Data.Pdf`；Word → PDF 与 Word 打印调用本机 Microsoft Word / WPS Office。
+- **数据**：设置（`settings.json`）、诊断日志与 OCR 引擎存于 `%APPDATA%/浩玥工具箱`，卸载保留；
+  设置页支持备份 / 恢复设置与导出诊断日志。
+- **更新**：设置 → 检查更新，只匹配 `haoyue-toolbox-Setup-*.exe` 原生资产并下载安装；便携包请手动更新。
+- 开发、架构与两端差异详见 [docs/native-rust.md](docs/native-rust.md)。
+
 ### OCR 引擎（可选下载）
 
-OCR 引擎不打包进安装包，首次使用时按需获取；不下载也能用（自动回退内置 Tesseract）。
+OCR 引擎不打包进安装包，首次使用时按需获取；Electron 版未下载时自动回退内置 Tesseract，
+Rust 原生端仅使用该引擎（未安装时在面板中提示下载）。
 
 - **应用内一键下载（推荐）**：文档工具 → OCR → 点击「下载 OCR 引擎（约 40 MB）」，显示下载 / 解压进度，
   完成后自动装到 `%APPDATA%/浩玥工具箱/ocr-engine/umi-ocr` 并立即加载，之后离线可用、覆盖升级保留。
@@ -98,18 +121,38 @@ npm run eval:ocr:real # 真实素材抽检（需本地 testdata/ocr-real/，含�
 npm run ocr:pack # 生成 OCR 引擎精简包（维护者用，上传到 Release 供按需下载）
 ```
 
-需要 Node.js 22（CI 版本）。`npm run verify` 的本地资源均不入库：
+需要 Node.js 22+（发布打包固定 Node 22，CI 单测用 Node 24）。`npm run verify` 的本地资源均不入库：
 
 - Chromium：`npx playwright install chromium`，或用 `HAOYUE_CHROMIUM=<chrome.exe>` 指定本机浏览器
 - 测试照片：`fixtures/photo.jpg` 或 `HAOYUE_PHOTO=<路径>`（仓库不收录真人照片）
 
+### Rust 原生端开发
+
+需要 Rust stable 与 Windows 10/11；制作 NSIS 安装包还需 `makensis`（打包脚本会自动查找 PATH、
+官方安装目录与 electron-builder 缓存）。
+
+```bash
+cargo check --manifest-path native/Cargo.toml --all-targets
+cargo test  --manifest-path native/Cargo.toml --workspace   # haoyue-core 68 项 + haoyue-app 35 项（部分需本机 OCR 引擎 / Office）
+cargo run   --manifest-path native/Cargo.toml -p haoyue-app
+cargo build --release --manifest-path native/Cargo.toml -p haoyue-app
+powershell -ExecutionPolicy Bypass -File native/build-release.ps1   # → release-rust/（便携 zip + 安装包）
+```
+
+版本号以 `package.json` 与 `native/Cargo.toml`（`workspace.package.version`）为准，两者必须一致（CI 校验）。
+本地若存在 `electron/bin/umi-ocr`，打包脚本会一并打进便携包；否则由应用内按需下载。
+模块划分、资源定位与两端差异见 [docs/native-rust.md](docs/native-rust.md)。
+
 ### 发布流程
 
-1. 递增 `package.json` 的 `version`，在 `CHANGELOG.md` 记录变更
+1. 同步递增 `package.json` 与 `native/Cargo.toml`（`workspace.package.version`）的版本，在 `CHANGELOG.md` 记录变更
 2. `git tag v<version> && git push origin v<version>`
-3. GitHub Actions 自动：测试门禁 → OCR 主链路冒烟 → 打包 → 打包产物 E2E → 上传 Release（含 `latest.yml` 与 blockmap）
+3. GitHub Actions 自动：Electron 门禁（`npm test` → OCR 冒烟 → 打包 → 打包产物 E2E → Win7 兼容包）与
+   Rust 原生端（核心测试 → 打包）并行执行，产物上传到同一 Release（Electron `haoyue-idphoto-*`、原生 `haoyue-toolbox-*`，
+   另含 `latest.yml` / `win7.yml` 与 blockmap）
 
-CI（`.github/workflows/ci.yml`）在 push / PR 时跑语法扫描、ESLint 与 `npm test`；依赖由 Dependabot 每周巡检。
+CI（`.github/workflows/ci.yml`）在 push / PR 时跑语法扫描、ESLint、`npm test`，并跑 Rust `cargo check`、
+`haoyue-core` 单测与 `package.json` / `native/Cargo.toml` 版本一致性检查；依赖由 Dependabot 每周巡检。
 
 ## 目录结构
 
@@ -126,15 +169,22 @@ CI（`.github/workflows/ci.yml`）在 push / PR 时跑语法扫描、ESLint 与 
 │   ├── rapidocr.js       # RapidOCR 子进程（启动握手 / 串行队列 / 语言切换 / 退出释放）
 │   ├── ocr-engine.js     # OCR 引擎按需下载与安装（Release 精简包 → 用户数据目录）
 │   └── bin/              # 随包 7z（打包时映射到 resources/bin；OCR 引擎不随包）
+├── native/               # Rust 原生桌面端（Cargo 工作区：haoyue-core 纯算法 + haoyue-app egui 界面）
+│   ├── haoyue-core/      # 规格 / 排版 / 抠图 / 美白 / 编辑 / 裁剪 / 去水印 / 编码（可脱离 UI 单测）
+│   ├── haoyue-app/       # 界面与平台能力：GDI 打印、PDF / Word / OCR 桥接、水印、压缩、系统工具
+│   ├── assets/           # hivision_modnet.onnx、内嵌 PowerShell 脚本、压缩包图标
+│   ├── packaging/        # NSIS 安装包脚本
+│   └── build-release.ps1 # 原生端一键打包（→ release-rust/）
 ├── vendor/               # 离线运行时：MediaPipe、pdf.js、mammoth、Tesseract 与语言包
 ├── assets/               # 图标、NSIS 安装器钩子
 ├── tools/                # 测试与验收脚本（test-* / verify-* / eval-*）
-└── docs/                 # OCR 精度 / 增强、架构、安全兼容性等技术文档
+└── docs/                 # OCR 精度 / 增强、架构、安全兼容性、Rust 原生端等技术文档
 ```
 
 ## 文档
 
-- 架构与核心逻辑：[docs/architecture-overview.md](docs/architecture-overview.md)
+- 架构与核心逻辑（Electron 版）：[docs/architecture-overview.md](docs/architecture-overview.md)
+- Rust 原生桌面端（功能、架构、构建与两端差异）：[docs/native-rust.md](docs/native-rust.md)
 - OCR 增强与精度：[docs/ocr-enhancement.md](docs/ocr-enhancement.md)、[docs/ocr-accuracy-optimization.md](docs/ocr-accuracy-optimization.md)
 - OCR 评测：合成评测报告 [docs/ocr-eval-report.md](docs/ocr-eval-report.md)、真实素材抽检约定与报告 [docs/ocr-real-samples.md](docs/ocr-real-samples.md) / [docs/ocr-real-report.md](docs/ocr-real-report.md)
 - 安全软件兼容（随包 7z / OCR 引擎被隔离的排查）：[docs/security-software-compatibility.md](docs/security-software-compatibility.md)
@@ -155,6 +205,9 @@ CI（`.github/workflows/ci.yml`）在 push / PR 时跑语法扫描、ESLint 与 
   导出 DOCX（真表格 + 缩进）与 Excel（每表一个工作表）。RapidOCR 结果同样转换为版面模型，
   表格与 DOCX / Excel 导出链路不变。
   详见 [docs/ocr-enhancement.md](docs/ocr-enhancement.md) 与 [docs/ocr-accuracy-optimization.md](docs/ocr-accuracy-optimization.md)。
+- **Rust 原生端**：`native/` 是功能对齐的 egui/eframe 实现（单 exe、无 Chromium）；抠图用 MODNet ONNX +
+  tract 纯 Rust 推理，PDF 渲染用 Win10/11 自带 `Windows.Data.Pdf`，Word → PDF / 打印走本机 Office/WPS COM，
+  打印走 GDI 静默绘制，OCR 共用同一份按需下载的 RapidOCR-json 精简包。详见 [docs/native-rust.md](docs/native-rust.md)。
 - **安全边界**：`contextIsolation` + `sandbox` + CSP；`preload.js` 仅暴露白名单 IPC，渲染层无 Node 能力；
   7z 经 `spawn` 数组传参不经 shell，用户输入无注入风险；压缩包图标仅接管无关联的 .7z / .zip。
 
@@ -168,8 +221,13 @@ CI（`.github/workflows/ci.yml`）在 push / PR 时跑语法扫描、ESLint 与 
 - OCR：[tesseract.js](https://github.com/naptha/tesseract.js)（Apache-2.0）与 Tesseract 语言包；
   按需下载的 [RapidOCR-json](https://github.com/hiroi-sora/RapidOCR-json) 引擎与 PP-OCR 模型
   （取自 [Umi-OCR](https://github.com/hiroi-sora/Umi-OCR)，MIT）
+- Rust 原生端库：[egui / eframe](https://github.com/emilk/egui)（MIT OR Apache-2.0）、
+  [image](https://github.com/image-rs/image)（MIT OR Apache-2.0）、[lopdf](https://github.com/J-F-Liu/lopdf)（MIT）、
+  [rfd](https://github.com/PolyMeilex/rfd)（MIT）、[windows-sys](https://github.com/microsoft/windows-rs)（MIT OR Apache-2.0）、
+  [tract](https://github.com/sonos/tract)（MIT OR Apache-2.0）；原生端人像模型 `hivision_modnet.onnx`
+  取自 [HivisionIDPhotos](https://github.com/Zeyi-Lin/HivisionIDPhotos)（Apache-2.0）
 
-随包运行时均本地化至 `vendor/` / `electron/bin/` 以满足离线使用。
+随包运行时均本地化至 `vendor/` / `electron/bin/` / `native/assets/` 以满足离线使用。
 RapidOCR 引擎不随包分发，由用户首次使用时下载
 （[Release 标签 `ocr-engine-2.1.5`](https://github.com/Laogaodhck/haoyuebox/releases/tag/ocr-engine-2.1.5)），
 下载包内含 `LICENSE`，著作权归各自作者所有。
@@ -182,6 +240,8 @@ RapidOCR 引擎不随包分发，由用户首次使用时下载
 - OCR 对手写体、艺术字与极低分辨率（短边 < 300px）效果有限；表格按对齐网格推定，无框线且列间留白极小的排版可能被判为段落。
 - OCR 引擎（下载包 25.7 MB）仅首次使用时需要联网获取；纯离线环境可手动解压安装（见「OCR 引擎（可选下载）」），或改用内置 Tesseract。
 - 结业证打印已在 1.11.4 移除；如需继续使用请回退 1.11.3（结业证为预印本，打印前务必先试打校准页）。
+- Rust 原生端仅提供 Windows 10/11 x64 桌面版（无 Win7 兼容包与浏览器版）；Word → PDF / Word 打印依赖本机 Word 或 WPS，
+  PDF 渲染依赖 Windows 10/11 自带组件。
 - 导出的 Excel 为纯数据网格，不还原框线样式、合并单元格与公式。
 
 版本变更见 [CHANGELOG.md](CHANGELOG.md)；软件声明：本软件免费使用，仅供学习用途，请勿用于非法用途。

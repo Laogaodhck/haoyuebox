@@ -1,0 +1,15 @@
+[package]
+name = "haoyue-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "浩玥工具箱纯算法核心：规格、DPI、排版分页、人像抠图、批量规则"
+
+[dependencies]
+crc32fast = "1.5.6"
+image = { version = "0.25.10", features = ["webp"] }
+rayon = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tract-onnx = { version = "0.23.12", default-features = false }

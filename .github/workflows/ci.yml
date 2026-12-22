@@ -45,3 +45,32 @@ jobs:
 
       - name: 单元与冒烟测试（含 index.html / 模型引用完整性）
         run: npm test
+
+  rust:
+    name: Rust 原生端编译与单元测试
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: 编译检查（含测试目标）
+        run: cargo check --manifest-path native/Cargo.toml --all-targets
+
+      - name: 纯算法核心单元测试
+        run: cargo test --manifest-path native/Cargo.toml -p haoyue-core
+
+      - name: 版本号一致性（package.json 与 native/Cargo.toml）
+        shell: bash
+        run: |
+          node_ver=$(node -p "require('./package.json').version")
+          rust_ver=$(grep -m1 '^version' native/Cargo.toml | cut -d'"' -f2)
+          if [ "$node_ver" != "$rust_ver" ]; then
+            echo "::error::版本不一致：package.json=$node_ver native/Cargo.toml=$rust_ver"
+            exit 1
+          fi

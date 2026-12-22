@@ -13,6 +13,38 @@
 | [@tesseract.js-data/eng](https://github.com/naptha/tesseract.js-data) | 1.0.0（4.0.0_best_int） | `vendor/ocr/lang/eng.traineddata.gz` | https://registry.npmjs.org/@tesseract.js-data/eng/-/eng-1.0.0.tgz | Apache-2.0 | 2026-10-19 |
 | [RapidOCR-json](https://github.com/hiroi-sora/RapidOCR-json)（经 Umi-OCR 2.1.5 发布包） | Umi-OCR v2.1.5（引擎 v1.1.0） | Release 附件 `haoyue-ocr-engine-2.1.5.zip` → 用户数据目录 `ocr-engine/umi-ocr`（exe + det v3 + cls + zh v4 / en v3 rec + 字典，`configs.txt` 仅中英；仓库不含二进制） | `Umi-OCR_Rapid_v2.1.5.7z` 中 `UmiOCR-data/plugins/win7_x64_RapidOCR-json`，由 `npm run ocr:pack` 重新打包 | MIT（Umi-OCR）/ Apache-2.0（PP-OCR 模型） | 2026-11-14 |
 
+## Rust 原生端（native/）
+
+`native/Cargo.lock` 锁定完整依赖树（约 540 个包条目，含平台条件传递依赖）；以下是
+`native/haoyue-core/Cargo.toml` 与 `native/haoyue-app/Cargo.toml` 的直接依赖，全部经 crates.io
+按 Cargo.lock 版本拉取源码编译，不随包分发预编译二进制。
+
+| 库 | 版本 | 用途 | 许可 |
+|---|---|---|---|
+| [eframe](https://github.com/emilk/egui) / [egui](https://github.com/emilk/egui) | 0.32.3 | 原生窗口与即时模式界面 | MIT OR Apache-2.0 |
+| [image](https://github.com/image-rs/image) | 0.25.10 | 图片解码 / 编码 / 缩放（启用 webp） | MIT OR Apache-2.0 |
+| [lopdf](https://github.com/J-F-Liu/lopdf) | 0.35.0 | PDF 合并 / 拆分 / 旋转 / 压缩重编码 | MIT |
+| [rfd](https://github.com/PolyMeilex/rfd) | 0.18.0 | Windows 原生文件选择 / 保存对话框 | MIT |
+| [serde](https://github.com/serde-rs/serde) / [serde_json](https://github.com/serde-rs/json) | 1.0.230 / 1.0.157 | 设置与 OCR 结果 JSON | MIT OR Apache-2.0 |
+| [windows-sys](https://github.com/microsoft/windows-rs) | 0.61.2 | Win32 API：GDI 打印 / 文字绘制 / 打印设置 | MIT OR Apache-2.0 |
+| [crc32fast](https://github.com/srijs/rust-crc32fast) | 1.5.6 | OOXML(ZIP) 导出校验 | MIT OR Apache-2.0 |
+| [rayon](https://github.com/rayon-rs/rayon) | 1.12.0 | 批量图像并行处理 | MIT OR Apache-2.0 |
+| [tract-onnx](https://github.com/sonos/tract) | 0.23.12 | 纯 Rust CPU 推理 ONNX 抠图模型（无外部 DLL） | MIT OR Apache-2.0 |
+
+原生端资产登记：
+
+| 资产 | 版本 / 大小 | 本地文件 | 来源 | 许可 | 更新日期 |
+|---|---|---|---|---|---|
+| hivision_modnet（MODNet ONNX 权重） | 24.7 MB（25,888,609 字节） | `native/assets/models/hivision_modnet.onnx` | [HivisionIDPhotos](https://github.com/Zeyi-Lin/HivisionIDPhotos)（`hivision_modnet` 抠图权重） | Apache-2.0 | 2026-12-22 |
+
+- 抠图模型随仓库与 Rust 安装包/便携包分发，由 tract 在同一进程内纯 CPU 推理，不调用外部服务。
+- `hivision_modnet.onnx` 与仓库既有 `vendor/mediapipe/models/*.tflite` 互不依赖：Electron 版仍用 MediaPipe，
+  原生端使用本模型；升级或替换时须同步核对模型输入（1×3×H×W，long side 512，`(x/255-0.5)/0.5` 归一化）
+  与 `native/haoyue-core/src/segment.rs` 的后处理假设。
+- PDF 逐页渲染使用 Windows 10/11 自带的 `Windows.Data.Pdf`（WinRT），Word 转换 / 打印调用本机已安装的
+  Microsoft Word 或 WPS Office，打印使用系统 GDI——均为操作系统 / 用户环境能力，不随本项目分发。
+- `native/assets/scripts/*.ps1` 为本项目自写脚本（经 `include_str!` 内嵌到 exe，运行时写临时目录执行）。
+
 ## 升级注意事项
 
 ### pdf.js（3.32.2 → 6.4.299）
@@ -80,3 +112,5 @@
 - `npm test`：test-dom 校验脚本引入与页面结构；test-server 校验静态服务可正常分发上述文件；
 - `npm run verify`（真机 Chromium）：verify-hair 覆盖 MediaPipe 分割全链路，
   verify-print-batch 覆盖 pdf.js 渲染与 mammoth 文档解析。
+- `cargo test --manifest-path native/Cargo.toml --workspace`：Rust 原生端 `haoyue-core`（纯算法）与
+  `haoyue-app`（导出、水印、排版、批处理等）测试；CI 还执行 `cargo check --all-targets` 与版本一致性校验。

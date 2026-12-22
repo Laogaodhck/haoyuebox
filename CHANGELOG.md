@@ -2,6 +2,69 @@
 
 本项目所有显著变更记录于此。版本号遵循语义化版本（主版本.次版本.修订号）。
 
+## [Unreleased] - 2026-12-22
+
+> 本批变更新增 Rust 原生桌面端（`native/`）。版本号仍沿用 **1.11.4**（`package.json`、`native/Cargo.toml`
+> 与已发布的 v1.11.4 标签保持一致），下次发版时统一递增版本。
+
+### 新增
+- **Rust 原生桌面端**（`native/`）：`haoyue-core`（纯算法 crate）+ `haoyue-app`（egui/eframe 0.32 界面与 Windows 平台能力），
+  单一 `haoyue-toolbox.exe`，无 Chromium / Node 依赖；六模块（照片 / 排版 / 批量 / 文档 / 压缩 / 系统）能力与 Electron 版对齐并补齐缺失项
+- 原生端额外能力：PDF 旋转 ±90°、设置备份与恢复、导出诊断日志、打开数据目录、添加打印机向导、批量打印行内逐张旋转
+- 文档工具：PDF 阅读器（后台逐页渲染、50–300% 缩放、键盘翻页 / ± / Home / End / Ctrl+滚轮）与文档打印队列
+  （勾选 / 上移下移 / 移除 / 全选、页码范围预取、列队或合并打印、打印机 / 份数 / 单双面）
+- 文档 OCR：图片与 PDF 逐页识别，中英 / 仅中文 / 英文，图像增强（对比度拉伸、锐化、纠偏），智能排版与纯文本模式，
+  运行中可取消，RapidOCR 版面还原；导出 TXT / DOCX / Excel；OCR 引擎按需下载安装（共用 `haoyue-ocr-engine-2.1.5.zip`）
+- 文档水印：文字 / 图片水印、字号、不透明度、颜色、九宫格定位与预览点击定位、平铺、0–360° 旋转，支持图片与 PDF 逐页重建，A4 预览
+- 文档转换增强：图片→PDF 合并 / 每张单独 / A4 适印与质量档，PDF→PNG/JPG 与页码范围，Word→PDF（调用本机 Word / WPS COM，支持 .doc/.docx）
+- PDF 拆分输出三选一：合并为 `{stem}-提取.pdf`、每页单独 `{stem}_第N页.pdf`、每 N 页 `{stem}_第a-b页.pdf`
+- 批量重命名：全部 / 照片 / 文档 / 自定义后缀筛选与自然排序、逐行自定义新文件名、同名跳过 / 重名冲突 / 名称无效 / 目标已存在状态、
+  两阶段临时名改名与失败恢复
+- 批量打印：纸张（A4/B5/A5/A3/Letter/4×6）、竖向 / 横向、边距、统一旋转 0/90/180/270°，以及行内逐张「旋转 90° / 重置」
+  （逐张角度优先于统一旋转，可一键清除）
+- 排版：「使用照片成品」取照片工具当前成品、纸张方向（竖 / 横）、0–15mm 安全边距、裁切线开关
+- 压缩工具：压缩等级预设、仅 7z 加密文件名、分卷、解压目标位置策略与覆盖策略、多选解压队列、压缩包内容列表浏览
+- 照片 / 批量列表缩略图列（缓存、仅前 300 行加载）；换底色 6 色块（含亮蓝 #2080FF）+ 自定义
+- 窗口级统一拖放：按当前模块分派文件并显示类型提示
+- 系统工具：启动页设置（回首页 / 停留在上次模块）、默认打印机显示与系统打印设置入口、设置备份 / 恢复 / 清空、
+  诊断日志导出与打开数据目录；检查更新（`curl.exe` 请求 GitHub latest，匹配 `haoyue-toolbox-Setup-*.exe` 后下载并以 `/S` 安装）
+
+### 修复
+- 压缩：ZIP 加密不再传入仅 7z 支持的 `-mhe`；解压未覆盖场景加 `-aos`
+- 排版：裁切线按 `show_cutlines` 实际绘制；缓存打印机列表避免逐帧枚举
+- 文档打印：改为输出到用户所选打印机（不再统一走系统默认打印）；合并模式经 `printing::print_images`、DOCX 走本机 Office COM；
+  页码按文档真实页数过滤
+- 批量模块：默认文件后缀包含 gif；覆盖策略按界面勾选生效
+
+### 测试
+- 原生端：`haoyue-core` 68 项通过 / 1 项 ignored（真模型推理手动触发）；`haoyue-app` 共 35 项，受限沙箱内
+  32 项通过 / 2 项 ignored（需本机 OCR 引擎 / Office）/ 1 项注册表探测因 `reg.exe` 策略被跳过（常规环境可跑）；
+  新增归档列表解析、解压目标、排版方向 / 边距 / 旋转、水印、批量打印旋转、重命名规则、OCR 增强等回归断言
+- Electron 版：`npm test` 31 套件通过（未改动业务代码）
+- 发布版 GUI 截图复验：批量打印列表缩略图与行内逐张旋转、照片列表缩略图、文档打印按钮文案
+
+### 构建与发布
+- 新增 `native/build-release.ps1`：产物 `release-rust/haoyue-toolbox.exe`、`haoyue-toolbox-1.11.4-portable.zip`、
+  `haoyue-toolbox-Setup-1.11.4.exe`；补 UTF-8 BOM、显式检查原生命令退出码、自动探测 makensis（PATH → 官方安装目录 →
+  electron-builder 缓存）；`native/packaging/installer.nsi` 补 BOM
+- CI：`ci.yml` 新增 `rust` job（`cargo check --all-targets`、`haoyue-core` 单测、`package.json` 与 `native/Cargo.toml` 版本一致）
+- 发布：`release.yml` 新增 `rust-windows` job（版本三方校验、核心测试、按需安装 NSIS、打包并上传 `haoyue-toolbox-*` 资产；
+  与 Electron job 并行时对 Release 并发创建做容错）
+- 仓库：`.gitignore` 排除 `release-rust/` 与 `native/target/`；`.gitattributes` 标注 `*.onnx binary` 与 `*.ps1` / `*.nsi` CRLF；
+  `package-lock.json` 根版本由 1.8.1 同步为 1.11.4
+
+### 文档
+- 新增 [docs/native-rust.md](docs/native-rust.md)（功能、工程结构、系统依赖、数据目录、与 Electron 版差异、构建测试、CI 与排查）
+- `README.md` 增加 Rust 原生桌面版章节、开发命令、发布流程、目录结构、技术要点与第三方许可
+- `docs/architecture-overview.md` 增补「十、Rust 原生桌面端（native/）」
+- `VENDOR.md` 登记原生端直接依赖与 `hivision_modnet.onnx` 模型
+
+### 兼容性
+- 原生端与 Electron 版安装包资产名分离（`haoyue-toolbox-*` / `haoyue-idphoto-*`），两类更新器各自匹配，可共存于同一 Release
+- 原生端用户数据位于 `%APPDATA%/浩玥工具箱`（`settings.json`、`logs/`、`ocr-engine/umi-ocr`），卸载不删除；
+  首次启动可从旧品牌目录「尊泓工具箱」迁移一次
+- 原生端仅支持 Windows 10/11 x64；无 Win7 兼容包与浏览器版；OCR 无 Tesseract 回退；PDF 渲染与 Word 相关功能依赖系统组件
+
 ## [1.11.4] - 2026-11-27
 
 ### 移除

@@ -1,6 +1,6 @@
 # 浩玥工具箱（haoyue-idphoto v1.7.2）架构与核心逻辑分析
 
-> 分析日期：2026-11-06（代码基线 v1.7.1）；2026-11-14 增补：1.7.2 的 OCR 编排 / 增强 / 版面改动与随包 RapidOCR 引擎（详见文末「九、1.7.2 起的 OCR 演进」）。除文末增补外，正文中的行号与文件规模仍以 1.7.1 快照为准，定位请优先用函数名检索。
+> 分析日期：2026-11-06（代码基线 v1.7.1）；2026-11-14 增补：1.7.2 的 OCR 编排 / 增强 / 版面改动与随包 RapidOCR 引擎（详见文末「九、1.7.2 起的 OCR 演进」）；2026-12-22 增补：新增 Rust 原生桌面端 `native/`（详见文末「十、Rust 原生桌面端」与 [native-rust.md](native-rust.md)）。除文末增补外，正文中的行号与文件规模仍以 1.7.1 快照为准，定位请优先用函数名检索。
 > 分析方式：只读阅读源码、测试脚本与发布配置，未修改业务代码、未提交 Git。
 > 引用约定：`文件路径:行号` 均为当前基线下的实际位置；带「推断」的结论是从代码结构推导、未经运行验证。
 > 读者定位：已熟悉本项目或即将接手维护的人，重点解释「为什么这样设计」，而非文件清单。
@@ -737,3 +737,23 @@ app-update:openReleases
 12. **1.11.2 结业证实物尺寸校准**（2026-11-26）：`moban` 带尺照片实测实物为 **16K 纸对折 185×130mm**，此前采用的 docx 页面 210×148mm（A5）偏大约 13%。`PAGE_MM` 改为 `{w:185,h:130}`，`FIELDS_A/FIELDS_B` 的全部 x/y/maxW 按 185/210 与 130/148 等比缩放，字号由 14pt 调回 12pt（实测印刷字约 12pt）。打印 `pageSize` 由 `'A5'` + `landscape` 改为微米对象 `{width:185000,height:130000}`，打印位图 8px/mm（1480px，低于常见驱动 2048px 光栅行宽），避免整页换行；预览底图、校准页、提示文案同步为 185×130mm。同版按底图重校第2、3页字段（姓名 35/19.1、性别 67.5、年龄 16、省市街道、起止日期 48.1、学校/项目 57.7、科目/成绩 110/153、底部发证日期 33/48/60），仅坐标调整，不改变打印链路。
 13. **1.11.3 结业证尺寸修正为 175×125mm**（2026-11-26）：用户确认实物展开为 **175×125mm**，`PAGE_MM` 由 `{w:185,h:130}` 改为 `{w:175,h:125}`，`FIELDS_A/FIELDS_B` 全部 x/y/maxW 按 175/185（≈0.946）与 125/130（≈0.962）等比缩放，字号 12pt → 11.5pt；打印 `pageSize` 微米对象改为 `{width:175000,height:125000}`，8px/mm 位图宽 1400px，仍低于驱动 2048px 光栅行宽。预览底图、校准页、预览标题、README 与断言（`PAGE_MM` 与「全部字段落在 175×125 版面内」）同步更新；打印链路与 Excel 模板字段不变。同版按底图复核落位：第1页发证日期 y 110.9 → 107.7mm 贴回横线；第2页性别 63.9 → 68.5、省份 30.3 → 36.2、街道 32.2 → 36.2、起始年 75.7 → 69.6、结束月 53.0 → 51.5；底部发证日期改为「年 45.4 / 月 59.0 / 日 71.0」，修正此前月份落在「年」左侧的顺序错误。
 14. **1.11.4 移除结业证打印**（2026-11-27）：删除 `js/cert-print.js`（含 Excel 模板、逐行校验、套位偏移、底图预览、逐张确认打印）、`tools/test-cert-print.cjs` 与 `assets/cert/` 预览底图；同步清理 `index.html` 的入口卡片 / 面板 / 脚本、`js/app.js` 的 `SUB_ENTRIES` 路由与 `MODULE_INITS`、`js/batch.js` 的 `BATCH_PANELS`、`css/style.css` 的 `.cert-*` 样式、`tools/check-refs.cjs` 底图校验与 `tools/test-dom.cjs` 断言。批量工具菜单 6 → 5 张卡片，渲染层 IIFE 31 → 30 个，`npm test` 32 → 31 套件；其他模块、IPC 与打印链路不受影响。
+
+## 十、Rust 原生桌面端（native/，2026-12-22 增补）
+
+本节正文（第 1–9 节）描述的是 Electron 版（`electron/` + `js/` + `index.html`）。1.11.4 起仓库新增
+`native/` 下的 **Rust + egui/eframe 0.32 原生桌面端**，以 Electron 版为功能基线，提供不依赖 Chromium 的单 exe 实现；
+完整说明见独立文档 [native-rust.md](native-rust.md)。要点：
+
+1. **双 crate 工作区**：`haoyue-core`（纯算法：规格、DPI、排版分页、合成、MODNet 抠图、肤色美白、笔刷编辑、裁剪、去水印、编码，可脱离 UI 单测）
+   与 `haoyue-app`（egui 界面、状态持久化、GDI 打印、PDF/Word/OCR 子进程桥接、压缩、水印、系统工具）。版本号与 `package.json` 同源，由 CI 校验一致。
+2. **实现形态对照**：抠图由 MediaPipe tflite 换为 MODNet ONNX（`hivision_modnet.onnx`，tract 纯 Rust 推理 + 同类后处理）；
+   PDF 渲染由 pdf.js 换为 Windows 10/11 自带 WinRT `Windows.Data.Pdf`（PowerShell 脚本调用）；Word→PDF 由 mammoth 栅格化换为本机
+   Office/WPS COM；打印由隐藏浏览器窗口 `webContents.print` 换为 GDI `CreateDCW` + `StretchDIBits`；OCR 仍共用按需下载的 RapidOCR-json 精简包
+   （原生端无 Tesseract 回退）；7z 共用 `electron/bin/7z.exe`。
+3. **功能对齐与增量**：六模块（照片 / 排版 / 批量 / 文档 / 压缩 / 系统）已对齐 Electron 版能力，并新增 PDF 旋转 ±90°、设置备份与恢复、
+   导出诊断日志、打开数据目录、添加打印机向导、批量打印行内逐张旋转；文档工具补齐 PDF 阅读器、文档打印队列、水印（PDF/图片、旋转/平铺）等。
+4. **数据与资源**：用户数据仍位于 `%APPDATA%/浩玥工具箱`（`settings.json`、`logs/`、`ocr-engine/umi-ocr`），卸载不清除；
+   资源按 exe 同级 → resources → 上级 → 数据目录 → 开发树顺序定位。
+5. **CI 与发布**：`ci.yml` 新增 `rust` job（`cargo check --all-targets`、`cargo test -p haoyue-core`、版本一致性）；
+   `release.yml` 新增并行的 `rust-windows` job，按 tag 构建并上传 `haoyue-toolbox-Setup-*.exe` 与 `haoyue-toolbox-*-portable.zip`
+   （与 Electron 资产 `haoyue-idphoto-*` 互不冲突）；原生端更新器只匹配 `haoyue-toolbox-Setup-*`。
