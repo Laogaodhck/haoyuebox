@@ -14,38 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: 语法检查与单元冒烟（${{ matrix.os }}）
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    env:
-      # 测试用例不启动 Electron，跳过其二进制下载（约 100MB）
-      ELECTRON_SKIP_BINARY_DOWNLOAD: 1
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
-      - run: npm ci
-
-      - name: 语法检查（js / electron / tools）
-        shell: bash
-        run: |
-          find js electron tools \( -name '*.js' -o -name '*.cjs' \) -print0 \
-            | xargs -0 -n1 node --check
-
-      - name: ESLint 静态检查
-        run: npm run lint
-
-      - name: 单元与冒烟测试（含 index.html / 模型引用完整性）
-        run: npm test
-
   rust:
     name: Rust 原生端编译与单元测试
     runs-on: windows-latest
@@ -54,23 +22,25 @@ jobs:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native
 
+      - name: 代码格式检查
+        run: cargo fmt --manifest-path native/Cargo.toml --all -- --check
+
       - name: 编译检查（含测试目标）
         run: cargo check --manifest-path native/Cargo.toml --all-targets
+
+      - name: Clippy 静态检查（警告即错误）
+        run: cargo clippy --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
 
       - name: 纯算法核心单元测试
         run: cargo test --manifest-path native/Cargo.toml -p haoyue-core
 
-      - name: 版本号一致性（package.json 与 native/Cargo.toml）
+      - name: 应用层单元测试（跳过依赖本机环境的注册表探测用例）
         shell: bash
-        run: |
-          node_ver=$(node -p "require('./package.json').version")
-          rust_ver=$(grep -m1 '^version' native/Cargo.toml | cut -d'"' -f2)
-          if [ "$node_ver" != "$rust_ver" ]; then
-            echo "::error::版本不一致：package.json=$node_ver native/Cargo.toml=$rust_ver"
-            exit 1
-          fi
+        run: cargo test --manifest-path native/Cargo.toml -p haoyue-app -- --skip 状态查询不崩溃

@@ -98,9 +98,7 @@ fn rotate(dir: &PathBuf) {
         .filter(|p| {
             p.file_name()
                 .and_then(|n| n.to_str())
-                .map(|n| {
-                    n.starts_with("app-") && n.ends_with(".log") && n.len() == 18
-                })
+                .map(|n| n.starts_with("app-") && n.ends_with(".log") && n.len() == 18)
                 .unwrap_or(false)
         })
         .collect();

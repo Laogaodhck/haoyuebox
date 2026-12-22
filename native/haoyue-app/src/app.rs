@@ -46,7 +46,11 @@ fn nav_item(
         bg,
         egui::Stroke::new(
             1.0_f32,
-            if active { p.accent } else { egui::Color32::TRANSPARENT },
+            if active {
+                p.accent
+            } else {
+                egui::Color32::TRANSPARENT
+            },
         ),
         egui::StrokeKind::Inside,
     );
@@ -69,7 +73,11 @@ fn nav_item(
         egui::Align2::CENTER_CENTER,
         badge,
         egui::FontId::proportional(theme::fs::LABEL),
-        if active { egui::Color32::WHITE } else { p.text_dim },
+        if active {
+            egui::Color32::WHITE
+        } else {
+            p.text_dim
+        },
     );
     if collapsed {
         return resp
@@ -152,17 +160,24 @@ pub struct HaoyueApp {
     sized: bool,
     /// 最近一次拖动参数栏宽度的时间（用于防抖落盘）。
     pane_changed_at: f64,
+    /// 当前实际使用的主题是否为深色（跟随系统时由系统决定）。
+    current_dark: bool,
+    /// 跟随系统主题的下次轮询时间。
+    theme_poll_at: f64,
+    /// 窗口状态的下次轮询时间。
+    win_poll_at: f64,
+    /// 窗口状态变化后的防抖落盘时间。
+    win_changed_at: f64,
 }
 
 impl HaoyueApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let settings = Settings::load();
-        let palette = if settings.theme == ThemeMode::Dark {
-            theme::DARK
-        } else {
-            theme::LIGHT
-        };
-        theme::apply(&cc.egui_ctx, settings.theme == ThemeMode::Dark);
+        let dark = theme::resolve_dark(settings.theme);
+        let palette = if dark { theme::DARK } else { theme::LIGHT };
+        theme::apply(&cc.egui_ctx, dark);
+        cc.egui_ctx
+            .set_zoom_factor(settings.ui_scale.clamp(0.8, 1.4));
         crate::diag::log(
             "start",
             &format!("Rust 桌面端启动 v{}", env!("CARGO_PKG_VERSION")),
@@ -201,6 +216,10 @@ impl HaoyueApp {
             nav_rect: None,
             sized: false,
             pane_changed_at: 0.0,
+            current_dark: dark,
+            theme_poll_at: 0.0,
+            win_poll_at: 1.2,
+            win_changed_at: 0.0,
         };
         // 恢复上次拖好的参数栏宽度（0 表示用各视图默认值）
         if app.settings.pane_width > 0.0 {
@@ -243,15 +262,18 @@ impl HaoyueApp {
         self.system.pane_width = width;
     }
 
+    /// 按主题模式立即应用外观（跟随系统时解析为实际深/浅色）。
+    fn apply_theme(&mut self, ctx: &egui::Context, theme: ThemeMode) {
+        let dark = theme::resolve_dark(theme);
+        self.current_dark = dark;
+        self.palette = if dark { theme::DARK } else { theme::LIGHT };
+        theme::apply(ctx, dark);
+    }
+
     pub fn switch_theme(&mut self, ctx: &egui::Context, theme: ThemeMode) {
         self.settings.theme = theme;
         self.settings.save();
-        self.palette = if theme == ThemeMode::Dark {
-            theme::DARK
-        } else {
-            theme::LIGHT
-        };
-        theme::apply(ctx, theme == ThemeMode::Dark);
+        self.apply_theme(ctx, theme);
     }
 
     /// 左侧主导航：可折叠为仅徽章的窄条，鼠标移入时临时展开。
@@ -291,17 +313,7 @@ impl HaoyueApp {
                     ui.add_space(6.0);
                 }
                 for (m, badge, name, desc) in NAV {
-                    if nav_item(
-                        ui,
-                        &p,
-                        self.module == *m,
-                        collapsed,
-                        badge,
-                        name,
-                        desc,
-                    )
-                    .clicked()
-                    {
+                    if nav_item(ui, &p, self.module == *m, collapsed, badge, name, desc).clicked() {
                         self.module = *m;
                         self.settings.start_module = *m;
                         self.settings.save();
@@ -344,11 +356,17 @@ impl HaoyueApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let collapse_label = if self.settings.nav_collapsed { "»" } else { "«" };
+                    let collapse_label = if self.settings.nav_collapsed {
+                        "»"
+                    } else {
+                        "«"
+                    };
                     if ui
                         .add(
                             egui::Button::new(
-                                egui::RichText::new(collapse_label).size(15.0).color(p.text_dim),
+                                egui::RichText::new(collapse_label)
+                                    .size(15.0)
+                                    .color(p.text_dim),
                             )
                             .frame(false),
                         )
@@ -363,7 +381,8 @@ impl HaoyueApp {
                         self.settings.save();
                     }
                     ui.add_space(2.0);
-                    let (logo, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                    let (logo, _) =
+                        ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
                     ui.painter().rect_filled(logo, 8.0, p.accent);
                     ui.painter().text(
                         logo.center(),
@@ -389,13 +408,17 @@ impl HaoyueApp {
                     ui.add_space(10.0);
                     views::chip(ui, &p, current, p.accent);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let dark = self.settings.theme == ThemeMode::Dark;
+                        let dark = self.current_dark;
                         let label = if dark { "浅色" } else { "深色" };
                         if views::icon_button_with(ui, &p, views::icons::Icon::Theme, label)
                             .on_hover_text("切换深色 / 浅色主题")
                             .clicked()
                         {
-                            let next = if dark { ThemeMode::Light } else { ThemeMode::Dark };
+                            let next = if dark {
+                                ThemeMode::Light
+                            } else {
+                                ThemeMode::Dark
+                            };
                             self.switch_theme(ctx, next);
                         }
                         ui.add_space(4.0);
@@ -549,6 +572,71 @@ impl eframe::App for HaoyueApp {
                 }
             }
         }
+        let now = ctx.input(|i| i.time);
+        // 跟随系统主题：定时轮询 Windows 个性化设置
+        if self.settings.theme == ThemeMode::FollowSystem {
+            if now >= self.theme_poll_at {
+                self.theme_poll_at = now + 1.5;
+                let dark = theme::resolve_dark(ThemeMode::FollowSystem);
+                if dark != self.current_dark {
+                    self.current_dark = dark;
+                    self.palette = if dark { theme::DARK } else { theme::LIGHT };
+                    theme::apply(ctx, dark);
+                }
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(1600));
+        }
+        // 窗口尺寸/位置记忆（防抖落盘）
+        if now >= self.win_poll_at {
+            self.win_poll_at = now + 0.75;
+            let (inner, outer, maximized) = ctx.input(|i| {
+                let vp = i.viewport();
+                (vp.inner_rect, vp.outer_rect, vp.maximized.unwrap_or(false))
+            });
+            let mut changed = false;
+            if maximized != self.settings.window_maximized {
+                self.settings.window_maximized = maximized;
+                changed = true;
+            }
+            if !maximized {
+                if let Some(rect) = inner {
+                    let w = rect.width().round();
+                    let h = rect.height().round();
+                    if w >= 400.0 && h >= 300.0 {
+                        let differs = match self.settings.window_size {
+                            Some([ow, oh]) => (ow - w).abs() > 1.0 || (oh - h).abs() > 1.0,
+                            None => true,
+                        };
+                        if differs {
+                            self.settings.window_size = Some([w, h]);
+                            changed = true;
+                        }
+                    }
+                }
+                if let Some(rect) = outer {
+                    let x = rect.min.x.round();
+                    let y = rect.min.y.round();
+                    if (-10000.0..=20000.0).contains(&x) && (-10000.0..=20000.0).contains(&y) {
+                        let differs = match self.settings.window_pos {
+                            Some([ox, oy]) => (ox - x).abs() > 1.0 || (oy - y).abs() > 1.0,
+                            None => true,
+                        };
+                        if differs {
+                            self.settings.window_pos = Some([x, y]);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                self.win_changed_at = now;
+            }
+            if self.win_changed_at > 0.0 && now - self.win_changed_at > 0.8 {
+                self.win_changed_at = 0.0;
+                self.settings.save();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(750));
+        }
         self.top_bar(ctx);
         self.side_nav(ctx);
         self.handle_drops(ctx);
@@ -563,20 +651,18 @@ impl eframe::App for HaoyueApp {
                 let p = self.palette;
                 match self.module {
                     Module::Home => self.home.ui(ui, &p, &mut self.module),
-                    Module::Photo => self
-                        .photo
-                        .ui(ui, &p, &mut self.toast, ctx, &mut self.settings),
+                    Module::Photo => {
+                        self.photo
+                            .ui(ui, &p, &mut self.toast, ctx, &mut self.settings)
+                    }
                     Module::Sheet => {
                         let want = self.sheet.ui(ui, &p, &mut self.toast, ctx);
                         if want {
                             match self.photo.finished_photo() {
                                 Some((name, img)) => {
                                     self.sheet.add_external_image(name, img);
-                                    self.toast.show(
-                                        ctx,
-                                        ToastKind::Ok,
-                                        "已把照片模块成品加入排版",
-                                    );
+                                    self.toast
+                                        .show(ctx, ToastKind::Ok, "已把照片模块成品加入排版");
                                 }
                                 None => {
                                     self.toast.show(
@@ -592,13 +678,10 @@ impl eframe::App for HaoyueApp {
                     Module::Docs => self.docs.ui(ui, &p, &mut self.toast, ctx),
                     Module::Archive => self.archive.ui(ui, &p, &mut self.toast, ctx),
                     Module::System => {
-                        if let Some(theme) = self.system.ui(
-                            ui,
-                            &p,
-                            &mut self.toast,
-                            ctx,
-                            &mut self.settings,
-                        ) {
+                        if let Some(theme) =
+                            self.system
+                                .ui(ui, &p, &mut self.toast, ctx, &mut self.settings)
+                        {
                             self.switch_theme(ctx, theme);
                         }
                     }

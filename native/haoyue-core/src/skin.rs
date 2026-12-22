@@ -1,4 +1,4 @@
-//! 肤色检测与皮肤美白（对应 `js/segmenter.js` 的 `whitenData`）。
+//! 肤色检测与皮肤美白。
 //!
 //! 原版的皮肤置信度来自多分类模型第 2/3 通道；MODNet 只输出前景 alpha，
 //! 因此这里用 YCbCr 肤色范围做平滑置信度估计，再与前景区相乘。
@@ -130,7 +130,7 @@ mod tests {
     fn 零强度不改像素() {
         let mut img = RgbaImage::from_pixel(2, 2, image::Rgba([90, 80, 70, 255]));
         let before = img.clone();
-        assert_eq!(whiten(&mut img, &vec![1.0; 4], 0.0), 0);
+        assert_eq!(whiten(&mut img, &[1.0; 4], 0.0), 0);
         assert_eq!(img, before);
     }
 }

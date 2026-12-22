@@ -46,7 +46,11 @@ impl Default for WatermarkOpts {
 /// 把水印叠加到 `img` 上，返回新图（不修改原图）。
 ///
 /// `image_mark` 仅 `mode==1` 时使用；文字掩码渲染失败返回 `None`。
-pub fn apply(img: &RgbaImage, opts: &WatermarkOpts, image_mark: Option<&RgbaImage>) -> Option<RgbaImage> {
+pub fn apply(
+    img: &RgbaImage,
+    opts: &WatermarkOpts,
+    image_mark: Option<&RgbaImage>,
+) -> Option<RgbaImage> {
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return Some(img.clone());
@@ -55,7 +59,9 @@ pub fn apply(img: &RgbaImage, opts: &WatermarkOpts, image_mark: Option<&RgbaImag
     let opacity = opts.opacity.clamp(0.05, 1.0);
     let mut mark = if opts.mode == 1 {
         let src = image_mark?;
-        let target = (short * opts.scale_pct.clamp(10, 60) as f32 / 100.0).round().max(1.0) as u32;
+        let target = (short * opts.scale_pct.clamp(10, 60) as f32 / 100.0)
+            .round()
+            .max(1.0) as u32;
         let (sw, sh) = src.dimensions();
         if sw == 0 || sh == 0 {
             return None;
@@ -69,7 +75,9 @@ pub fn apply(img: &RgbaImage, opts: &WatermarkOpts, image_mark: Option<&RgbaImag
             return Some(img.clone());
         }
         let mask = text::render_text(&opts.text, 100, true)?;
-        let font_px = (short * opts.size_pct.clamp(2, 30) as f32 / 100.0).round().max(8.0);
+        let font_px = (short * opts.size_pct.clamp(2, 30) as f32 / 100.0)
+            .round()
+            .max(8.0);
         let k = font_px / 100.0;
         let sw = ((mask.width() as f32 * k).round() as u32).max(1);
         let sh = ((mask.height() as f32 * k).round() as u32).max(1);

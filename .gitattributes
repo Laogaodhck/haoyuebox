@@ -1,7 +1,6 @@
 * text=auto
 
-# Windows 批处理与安装/打包脚本保持 CRLF
-*.bat text eol=crlf
+# Windows 安装/打包脚本保持 CRLF
 *.ps1 text eol=crlf
 *.nsi text eol=crlf
 
@@ -9,6 +8,6 @@
 *.png binary
 *.ico binary
 *.jpg binary
-*.wasm binary
-*.tflite binary
 *.onnx binary
+*.exe binary
+*.dll binary

@@ -1,4 +1,4 @@
-//! 规格裁剪的几何计算（对应 `js/cropper.js`）。
+//! 规格裁剪的几何计算。
 //!
 //! 输出画框固定为规格像素尺寸，图片在框内缩放/平移并保证始终覆盖画框；
 //! 智能对齐按蒙版头顶位置与头宽推算缩放与位移，使头部占比一次到位。
@@ -189,10 +189,21 @@ pub fn zoom_to(
     let ms = (out_w / work_w).max(out_h / work_h);
     let target = ms * percent.max(1) as f32 / 100.0;
     let factor = target / tf.scale.max(1e-6);
-    zoom_at(tf, out_w / 2.0, out_h / 2.0, factor, work_w, work_h, out_w, out_h, tilt_deg);
+    zoom_at(
+        tf,
+        out_w / 2.0,
+        out_h / 2.0,
+        factor,
+        work_w,
+        work_h,
+        out_w,
+        out_h,
+        tilt_deg,
+    );
 }
 
 /// 以 `(px, py)` 为锚点缩放。
+#[allow(clippy::too_many_arguments)]
 pub fn zoom_at(
     tf: &mut Transform,
     px: f32,
@@ -239,14 +250,14 @@ fn sample_bilinear(src: &RgbaImage, x: f32, y: f32) -> [u8; 4] {
     let fx = x - x0 as f32;
     let fy = y - y0 as f32;
     let mut out = [0u8; 4];
-    for c in 0..4 {
+    for (c, slot) in out.iter_mut().enumerate() {
         let p00 = src.get_pixel(x0, y0)[c] as f32;
         let p10 = src.get_pixel(x1, y0)[c] as f32;
         let p01 = src.get_pixel(x0, y1)[c] as f32;
         let p11 = src.get_pixel(x1, y1)[c] as f32;
         let top = p00 * (1.0 - fx) + p10 * fx;
         let bottom = p01 * (1.0 - fx) + p11 * fx;
-        out[c] = (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8;
+        *slot = (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8;
     }
     out
 }
@@ -319,16 +330,31 @@ mod tests {
             }
         }
         let spec = specs::by_id("1inch");
-        let tf = auto_align(&m, 400.0, 600.0, spec.px_w as f32, spec.px_h as f32, spec, 0.0);
+        let tf = auto_align(
+            &m,
+            400.0,
+            600.0,
+            spec.px_w as f32,
+            spec.px_h as f32,
+            spec,
+            0.0,
+        );
         let top_out = tf.ty + 60.0 * tf.scale;
         let target = spec.head.top * spec.px_h as f32;
-        assert!((top_out - target).abs() < 40.0, "top={top_out} target={target}");
+        assert!(
+            (top_out - target).abs() < 40.0,
+            "top={top_out} target={target}"
+        );
     }
 
     #[test]
     fn 缩放百分比保持一百到五百() {
         let ms = min_scale(400.0, 300.0, 295.0, 413.0, 0.0);
-        let mut tf = Transform { scale: ms, tx: 0.0, ty: 0.0 };
+        let mut tf = Transform {
+            scale: ms,
+            tx: 0.0,
+            ty: 0.0,
+        };
         assert_eq!(zoom_percent(tf.scale, 400.0, 300.0, 295.0, 413.0), 100);
         zoom_to(&mut tf, 300, 400.0, 300.0, 295.0, 413.0, 0.0);
         assert!((zoom_percent(tf.scale, 400.0, 300.0, 295.0, 413.0) as i32 - 300).abs() <= 1);

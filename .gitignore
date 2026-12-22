@@ -1,16 +1,7 @@
-# 依赖与构建产物
-node_modules/
-release/
-release-build/
-release-build-win7/
-release-rust/
+# Rust 构建产物
 native/target/
+release-rust/
 *.tgz
-
-# 本地验证产生的截图、控制台日志与页面快照
-.playwright-cli/
-tools/_verify-*.png
-tools/_verify-*
 
 # 文档排版中间产物（正式交付物为 output/*.docx，中间 HTML 不入库）
 output/brief-compose/
@@ -19,15 +10,15 @@ output/brief-compose/
 .workbuddy/
 .trae-html-share-packages/
 
-# 真人测试照片（隐私，不入库；见 tools/verify-*.cjs 的 HAOYUE_PHOTO）
+# 真人测试照片（隐私，不入库）
 /fixtures/
 微信图片_*.jpg
 
-# 真实素材 OCR 抽检集（含票据等个人信息，仅本地使用；见 docs/ocr-real-samples.md）
-/testdata/ocr-real/
+# 本地 OCR 抽检素材（含票据等个人信息，不入库）
+/testdata/
 
-# OCR 引擎（约 40 MB，按需下载分发，不入库；本地放置供开发/打包精简包）
-/electron/bin/umi-ocr/
+# OCR 引擎（约 40 MB，按需下载分发，不入库；本地放置供开发 / 打包）
+/native/bin/umi-ocr/
 
 # 编辑器与系统
 .DS_Store

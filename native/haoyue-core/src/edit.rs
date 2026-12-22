@@ -1,4 +1,4 @@
-//! 蒙版编辑与合成（对应 `js/brush.js`、`js/composer.js` 的绘制部分）。
+//! 蒙版编辑与合成。
 //!
 //! - [`Mask`]：单通道人像蒙版，支持笔刷涂擦与撤销快照；
 //! - [`composite`]：蒙版 × 工作图 → 指定底色成品图，可选人像倾斜校正；
@@ -147,10 +147,13 @@ pub fn composite(img: &RgbaImage, mask: &Mask, bg: [u8; 3], tilt_deg: f32) -> Rg
             } else {
                 let dx = x as f32 + 0.5 - cx;
                 let dy = y as f32 + 0.5 - cy;
-                (cx + dx * cos + dy * sin - 0.5, cy - dx * sin + dy * cos - 0.5)
+                (
+                    cx + dx * cos + dy * sin - 0.5,
+                    cy - dx * sin + dy * cos - 0.5,
+                )
             };
             let a = sample_mask(mask, sx, sy);
-            if a <= 0 {
+            if a == 0 {
                 continue;
             }
             let px = sample_rgba(img, sx, sy);
@@ -187,23 +190,32 @@ fn sample_rgba(img: &RgbaImage, x: f32, y: f32) -> [u8; 4] {
     let fx = x - x0 as f32;
     let fy = y - y0 as f32;
     let mut out = [0u8; 4];
-    for c in 0..4 {
+    for (c, slot) in out.iter_mut().enumerate() {
         let p00 = img.get_pixel(x0, y0)[c] as f32;
         let p10 = img.get_pixel(x1, y0)[c] as f32;
         let p01 = img.get_pixel(x0, y1)[c] as f32;
         let p11 = img.get_pixel(x1, y1)[c] as f32;
         let top = p00 * (1.0 - fx) + p10 * fx;
         let bottom = p01 * (1.0 - fx) + p11 * fx;
-        out[c] = (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8;
+        *slot = (top * (1.0 - fy) + bottom * fy).round().clamp(0.0, 255.0) as u8;
     }
     out
 }
 
 /// 多图合成（拼接 / 网格），背景为 `bg`，返回成品图。
-pub fn compose_images(images: &[RgbaImage], mode: Mode, cols: Option<u32>, gap: u32, bg: [u8; 3]) -> Option<RgbaImage> {
+pub fn compose_images(
+    images: &[RgbaImage],
+    mode: Mode,
+    cols: Option<u32>,
+    gap: u32,
+    bg: [u8; 3],
+) -> Option<RgbaImage> {
     let dims: Vec<Dim> = images
         .iter()
-        .map(|i| Dim { w: i.width(), h: i.height() })
+        .map(|i| Dim {
+            w: i.width(),
+            h: i.height(),
+        })
         .collect();
     let plan = compose::compute_layout(&dims, mode, cols, gap)?;
     let mut out = RgbaImage::from_pixel(
@@ -216,7 +228,12 @@ pub fn compose_images(images: &[RgbaImage], mode: Mode, cols: Option<u32>, gap: 
         let src: &RgbaImage = if (b.w, b.h) == (img.width(), img.height()) {
             img
         } else {
-            scaled = imageops::resize(img, b.w.max(1), b.h.max(1), imageops::FilterType::CatmullRom);
+            scaled = imageops::resize(
+                img,
+                b.w.max(1),
+                b.h.max(1),
+                imageops::FilterType::CatmullRom,
+            );
             &scaled
         };
         imageops::overlay(&mut out, src, b.x as i64, b.y as i64);

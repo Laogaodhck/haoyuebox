@@ -52,8 +52,8 @@ fn stretch_contrast(img: &mut RgbaImage) {
     for c in 0..3 {
         let mut acc = 0u32;
         let mut lo = 0usize;
-        for v in 0..256 {
-            acc += hist[c][v];
+        for (v, &h) in hist[c].iter().enumerate() {
+            acc += h;
             if acc >= lo_t {
                 lo = v;
                 break;
@@ -61,8 +61,8 @@ fn stretch_contrast(img: &mut RgbaImage) {
         }
         acc = 0;
         let mut hi = 255usize;
-        for v in 0..256 {
-            acc += hist[c][v];
+        for (v, &h) in hist[c].iter().enumerate() {
+            acc += h;
             if acc >= hi_t {
                 hi = v;
                 break;
@@ -243,8 +243,12 @@ fn deskew(src: &RgbaImage, angle: f32) -> RgbaImage {
             let y0 = sy.floor() as i32;
             let frac = sy - y0 as f32;
             let y1 = y0 + 1;
-            let p0 = (0..h as i32).contains(&y0).then(|| *src.get_pixel(x, y0 as u32));
-            let p1 = (0..h as i32).contains(&y1).then(|| *src.get_pixel(x, y1 as u32));
+            let p0 = (0..h as i32)
+                .contains(&y0)
+                .then(|| *src.get_pixel(x, y0 as u32));
+            let p1 = (0..h as i32)
+                .contains(&y1)
+                .then(|| *src.get_pixel(x, y1 as u32));
             let px = match (p0, p1) {
                 (Some(a), Some(b)) => {
                     let mut c = Rgba([255, 255, 255, 255]);

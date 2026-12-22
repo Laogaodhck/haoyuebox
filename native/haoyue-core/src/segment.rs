@@ -1,4 +1,4 @@
-//! 人像分割（对应 `js/segmenter.js`）。
+//! 人像分割。
 //!
 //! 原版用 MediaPipe WASM + `selfie_multiclass_256x256.tflite`；纯 Rust 侧
 //! TFLite 前端不支持该模型的 `TRANSPOSE_CONV v3`，改用等价的 ONNX 人像抠图
@@ -47,10 +47,7 @@ impl Segmenter {
         let plan = tract_onnx::onnx()
             .model_for_path(path)
             .map_err(|e| format!("读取抠图模型失败：{e}"))?
-            .with_input_fact(
-                0,
-                f32::fact([1, 3, INPUT_SIZE, INPUT_SIZE]).into(),
-            )
+            .with_input_fact(0, f32::fact([1, 3, INPUT_SIZE, INPUT_SIZE]).into())
             .map_err(|e| format!("抠图模型输入不匹配：{e}"))?
             .into_optimized()
             .map_err(|e| format!("优化抠图模型失败：{e}"))?
@@ -451,9 +448,7 @@ pub fn clean_components(bin: &[u8], w: usize, h: usize) -> Vec<u8> {
     if cur <= 1 {
         return bin.to_vec();
     }
-    let biggest = (1..=cur as usize)
-        .max_by_key(|&c| sizes[c])
-        .unwrap_or(1);
+    let biggest = (1..=cur as usize).max_by_key(|&c| sizes[c]).unwrap_or(1);
     let min_keep = ((sizes[biggest] as f32 * 0.03) as usize).max(50);
     let mut keep = vec![false; cur as usize + 1];
     keep[biggest] = true;
@@ -611,7 +606,7 @@ mod tests {
         conf[5 * w + 5] = 0.4;
         let bin = hysteresis_bin(&conf, w, h, 0.5, 0.35);
         assert_eq!(bin[5 * w + 5], 0);
-        assert_eq!(bin[1 * w + 1], 1);
+        assert_eq!(bin[w + 1], 1);
     }
 
     #[test]

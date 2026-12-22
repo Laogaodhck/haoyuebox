@@ -11,7 +11,8 @@ mod imp {
     use image::RgbaImage;
     use windows_sys::Win32::Graphics::Gdi::{
         CreateDCW, DeleteDC, GetDeviceCaps, StretchDIBits, BITMAPINFO, BI_RGB, DEVMODEW,
-        DIB_RGB_COLORS, DM_DUPLEX, DM_IN_BUFFER, DM_OUT_BUFFER, HDC, LOGPIXELSX, LOGPIXELSY, SRCCOPY,
+        DIB_RGB_COLORS, DM_DUPLEX, DM_IN_BUFFER, DM_OUT_BUFFER, HDC, LOGPIXELSX, LOGPIXELSY,
+        SRCCOPY,
     };
     use windows_sys::Win32::Graphics::Printing::{
         ClosePrinter, DocumentPropertiesW, EnumPrintersW, GetDefaultPrinterW, OpenPrinterW,
@@ -52,7 +53,10 @@ mod imp {
     }
 
     fn wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     /// 枚举本机与已连接的网络打印机。
@@ -61,7 +65,15 @@ mod imp {
         let mut needed = 0u32;
         let mut returned = 0u32;
         unsafe {
-            EnumPrintersW(flags, std::ptr::null(), 4, std::ptr::null_mut(), 0, &mut needed, &mut returned);
+            EnumPrintersW(
+                flags,
+                std::ptr::null(),
+                4,
+                std::ptr::null_mut(),
+                0,
+                &mut needed,
+                &mut returned,
+            );
         }
         if needed == 0 {
             return Vec::new();
@@ -108,7 +120,9 @@ mod imp {
                 break;
             }
         }
-        Some(String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len)))
+        Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+            ptr, len,
+        )))
     }
 
     /// 静默打印一张图片（单面）：按 300DPI 换算物理尺寸，铺满该尺寸的可打印区域。
@@ -174,11 +188,18 @@ mod imp {
         let device = wide(printer);
         unsafe {
             let mut handle = PRINTER_HANDLE::default();
-            if OpenPrinterW(device.as_ptr(), &mut handle, std::ptr::null()) == 0 {                return None;
+            if OpenPrinterW(device.as_ptr(), &mut handle, std::ptr::null()) == 0 {
+                return None;
             }
             // 先问驱动要多大缓冲
-            let size =
-                DocumentPropertiesW(std::ptr::null_mut(), handle, device.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), 0);
+            let size = DocumentPropertiesW(
+                std::ptr::null_mut(),
+                handle,
+                device.as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            );
             if size <= 0 {
                 ClosePrinter(handle);
                 return None;
@@ -243,7 +264,7 @@ mod imp {
 
             // RGBA → BGRA（StretchDIBits 的 32bpp BI_RGB 期望 BGRA）
             let mut bits = img.as_raw().clone();
-            for px in bits.chunks_exact_mut(4) {
+            for px in bits.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
 

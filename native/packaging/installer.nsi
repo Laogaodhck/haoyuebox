@@ -1,5 +1,5 @@
 ﻿; 浩玥工具箱（Rust 原生版）NSIS 安装包脚本
-; 用法：makensis /DVERSION=1.11.4 installer.nsi
+; 用法：makensis /DVERSION=2.0.0 installer.nsi
 ; 约定：先由 build-release.ps1 把 exe / models / bin 放进 release-rust 目录
 
 Unicode true
@@ -32,8 +32,8 @@ VIAddVersionKey "FileDescription" "${APP_NAME} 安装程序"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "MIT License"
 
-!define MUI_ICON "..\..\assets\icon.ico"
-!define MUI_UNICON "..\..\assets\icon.ico"
+!define MUI_ICON "..\assets\icon.ico"
+!define MUI_UNICON "..\assets\icon.ico"
 !define MUI_ABORTWARNING
 
 !insertmacro MUI_PAGE_WELCOME

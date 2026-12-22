@@ -164,10 +164,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32, stroke_w
             for s in [-0.55_f32, 0.55_f32] {
                 let ang = back + s;
                 painter.line_segment(
-                    [
-                        end,
-                        end + egui::vec2(ang.cos(), ang.sin()) * (2.9 * k),
-                    ],
+                    [end, end + egui::vec2(ang.cos(), ang.sin()) * (2.9 * k)],
                     stroke,
                 );
             }
@@ -319,4 +316,19 @@ pub fn for_label(label: &str) -> Option<Icon> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn for_label_按关键字推断图标() {
+        assert_eq!(for_label("开始转换"), Some(Icon::Play));
+        assert_eq!(for_label("选择文件夹"), Some(Icon::Folder));
+        assert_eq!(for_label("检查更新"), Some(Icon::Download));
+        assert_eq!(for_label("批量压缩"), Some(Icon::Archive));
+        assert_eq!(for_label("清空记录"), Some(Icon::Trash));
+        assert_eq!(for_label("未收录按钮"), None);
+    }
 }

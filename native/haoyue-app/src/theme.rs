@@ -1,6 +1,4 @@
 //! 主题与字体：暗/浅色配色、中文字体加载、窗口图标。
-//!
-//! 配色与 Electron 版 `css/style.css` 的 CSS 变量逐项对应，保证换皮后观感一致。
 
 use std::sync::Arc;
 
@@ -120,6 +118,15 @@ fn load_cjk_font() -> Option<(String, Vec<u8>)> {
     None
 }
 
+/// 解析主题模式对应的实际深/浅色（跟随系统时读取 Windows 个性化设置）。
+pub fn resolve_dark(mode: crate::state::ThemeMode) -> bool {
+    match mode {
+        crate::state::ThemeMode::Dark => true,
+        crate::state::ThemeMode::Light => false,
+        crate::state::ThemeMode::FollowSystem => crate::sysutil::system_is_dark().unwrap_or(true),
+    }
+}
+
 /// 应用主题：装载中文字体并设置暗/浅色视觉。
 pub fn apply(ctx: &egui::Context, dark: bool) {
     install_fonts(ctx);
@@ -222,23 +229,23 @@ fn install_fonts(ctx: &egui::Context) {
         return;
     };
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        name.clone(),
-        Arc::new(egui::FontData::from_owned(bytes)),
-    );
+    fonts
+        .font_data
+        .insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
     // 中文字体排到首位：中文优先用它，缺字回退 egui 默认字体
-    for family in [
-        egui::FontFamily::Proportional,
-        egui::FontFamily::Monospace,
-    ] {
-        fonts.families.entry(family).or_default().insert(0, name.clone());
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, name.clone());
     }
     ctx.set_fonts(fonts);
 }
 
-/// 窗口图标（取自 `assets/icon.png`，与安装包图标同一份素材）。
+/// 窗口图标（取自 `native/assets/icon.png`，与安装包图标同一份素材）。
 pub fn load_icon() -> Option<egui::IconData> {
-    let bytes: &[u8] = include_bytes!("../../../assets/icon.png");
+    let bytes: &[u8] = include_bytes!("../../assets/icon.png");
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     Some(egui::IconData {
         rgba: img.as_raw().clone(),

@@ -10,14 +10,17 @@ pub fn render_text(text: &str, px: u32, bold: bool) -> Option<RgbaImage> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, GetTextExtentPoint32W,
-        SelectObject, SetBkMode, SetTextColor, TextOutW, BITMAPINFO, BI_RGB, CLIP_DEFAULT_PRECIS,
-        DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FW_BOLD, FW_NORMAL, HDC, OUT_DEFAULT_PRECIS,
-        PROOF_QUALITY, TRANSPARENT,
+        CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
+        GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, TextOutW, BITMAPINFO, BI_RGB,
+        CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, FW_BOLD, FW_NORMAL,
+        HDC, OUT_DEFAULT_PRECIS, PROOF_QUALITY, TRANSPARENT,
     };
 
     fn wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     let text_w = wide(text);
@@ -29,7 +32,11 @@ pub fn render_text(text: &str, px: u32, bold: bool) -> Option<RgbaImage> {
             0,
             0,
             0,
-            if bold { FW_BOLD as i32 } else { FW_NORMAL as i32 },
+            if bold {
+                FW_BOLD as i32
+            } else {
+                FW_NORMAL as i32
+            },
             0,
             0,
             0,
@@ -37,7 +44,7 @@ pub fn render_text(text: &str, px: u32, bold: bool) -> Option<RgbaImage> {
             OUT_DEFAULT_PRECIS as u32,
             CLIP_DEFAULT_PRECIS as u32,
             PROOF_QUALITY as u32,
-            (DEFAULT_PITCH | 0) as u32,
+            DEFAULT_PITCH as u32,
             face.as_ptr(),
         );
         if font.is_null() {
@@ -66,7 +73,14 @@ pub fn render_text(text: &str, px: u32, bold: bool) -> Option<RgbaImage> {
         info.bmiHeader.biCompression = BI_RGB;
 
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let dib = CreateDIBSection(
+            dc,
+            &info,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
         if dib.is_null() || bits.is_null() {
             let _ = DeleteObject(font);
             let _ = DeleteDC(dc);
@@ -78,7 +92,13 @@ pub fn render_text(text: &str, px: u32, bold: bool) -> Option<RgbaImage> {
 
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, 0x00FF_FFFF); // 白色
-        TextOutW(dc, 4, (px as i32 / 6).max(1), text_w.as_ptr(), text.len() as i32);
+        TextOutW(
+            dc,
+            4,
+            (px as i32 / 6).max(1),
+            text_w.as_ptr(),
+            text.len() as i32,
+        );
 
         let buffer = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
         let mut out = RgbaImage::new(w, h);
@@ -111,13 +131,16 @@ pub fn measure_text(text: &str, px: u32) -> u32 {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, GetTextExtentPoint32W, SelectObject,
-        CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FW_NORMAL, HDC, OUT_DEFAULT_PRECIS,
-        PROOF_QUALITY,
+        CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, GetTextExtentPoint32W,
+        SelectObject, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FW_NORMAL, HDC,
+        OUT_DEFAULT_PRECIS, PROOF_QUALITY,
     };
 
     fn wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
     if text.is_empty() {
         return 0;
@@ -139,7 +162,7 @@ pub fn measure_text(text: &str, px: u32) -> u32 {
             OUT_DEFAULT_PRECIS as u32,
             CLIP_DEFAULT_PRECIS as u32,
             PROOF_QUALITY as u32,
-            (DEFAULT_PITCH | 0) as u32,
+            DEFAULT_PITCH as u32,
             face.as_ptr(),
         );
         if font.is_null() {

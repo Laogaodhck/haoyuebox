@@ -29,7 +29,7 @@ pub fn microns_to_mm(um: i32) -> f32 {
     um as f32 / 1000.0
 }
 
-/// 常见命名纸张的竖向毫米尺寸（与 `js/print.js` 的 `PRINT_PAPERS` 对齐）。
+/// 常见命名纸张的竖向毫米尺寸。
 pub fn named_paper_mm(name: &str) -> Option<(f32, f32)> {
     match name {
         "A4" => Some((210.0, 297.0)),

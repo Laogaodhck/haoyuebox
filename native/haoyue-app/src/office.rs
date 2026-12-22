@@ -123,7 +123,12 @@ pub fn text_docx(text: &str) -> Vec<u8> {
 /// 纯文本 → 最小 XLSX（按制表符分列，使用 inlineStr 避免共享字符串表）。
 pub fn text_xlsx(text: &str) -> Vec<u8> {
     let mut rows = String::new();
-    for (i, line) in text.replace("\r\n", "\n").replace('\r', "\n").split('\n').enumerate() {
+    for (i, line) in text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .split('\n')
+        .enumerate()
+    {
         let r = i + 1;
         if line.is_empty() {
             rows.push_str(&format!("<row r=\"{r}\"/>"));
@@ -205,7 +210,7 @@ mod tests {
     #[test]
     fn docx与xlsx包含关键部件() {
         let d = text_docx("第一行\n\n<第二行>&");
-        assert!(d.windows(14).any(|w| w == b"word/document." ));
+        assert!(d.windows(14).any(|w| w == b"word/document."));
         let x = text_xlsx("a\nb");
         assert!(x.windows(15).any(|w| w == b"xl/workbook.xml"));
     }

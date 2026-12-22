@@ -1,4 +1,4 @@
-//! 批量去水印（对应 `js/batch-watermark.js` 的区域处理部分）。
+//! 批量去水印。
 //!
 //! 选区可用归一化矩形（框选，可多块）或灰度蒙版（涂抹），按比例应用到
 //! 每张图片；四种处理方式：模糊 / 像素化 / 纯色覆盖 / 周边取色。
@@ -102,15 +102,7 @@ pub fn rasterize_mask(w: u32, h: u32, strokes: &[Stroke]) -> Vec<u8> {
 }
 
 /// 在蒙版上画一段带圆头的线段（半径 r）。
-fn stamp_capsule(
-    mask: &mut [u8],
-    w: u32,
-    h: u32,
-    a: (f32, f32),
-    b: (f32, f32),
-    r: f32,
-    val: u8,
-) {
+fn stamp_capsule(mask: &mut [u8], w: u32, h: u32, a: (f32, f32), b: (f32, f32), r: f32, val: u8) {
     let x0 = ((a.0.min(b.0) - r).floor().max(0.0)) as u32;
     let y0 = ((a.1.min(b.1) - r).floor().max(0.0)) as u32;
     let x1 = ((a.0.max(b.0) + r).ceil().min(w as f32 - 1.0)) as u32;
@@ -322,6 +314,7 @@ pub fn box_blur_rgba(img: &RgbaImage, radius: usize) -> RgbaImage {
 }
 
 /// 像素化：按 `factor` 分块取块内均值再铺满，仅对选区生效（选区外保持原样）。
+#[allow(clippy::manual_checked_ops)]
 fn pixelate(img: &RgbaImage, factor: u32, sel: &[u8]) -> RgbaImage {
     let (w, h) = img.dimensions();
     let mut out = img.clone();
@@ -427,17 +420,34 @@ mod tests {
 
     #[test]
     fn 像素矩形钳制在画布内() {
-        let r = NormRect { x: 0.9, y: 0.9, w: 0.5, h: 0.5 };
+        let r = NormRect {
+            x: 0.9,
+            y: 0.9,
+            w: 0.5,
+            h: 0.5,
+        };
         let (x, y, w, h) = r.to_px(100, 100).unwrap();
         assert_eq!((x, y), (90, 90));
         assert_eq!((w, h), (10, 10));
-        assert!(NormRect { x: 0.0, y: 0.0, w: 0.0, h: 0.2 }.to_px(10, 10).is_none());
+        assert!(NormRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.2
+        }
+        .to_px(10, 10)
+        .is_none());
     }
 
     #[test]
     fn 纯色覆盖只改选区() {
         let mut img = RgbaImage::from_pixel(20, 20, Rgba([10, 20, 30, 255]));
-        let rect = NormRect { x: 0.0, y: 0.0, w: 0.5, h: 0.5 };
+        let rect = NormRect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+        };
         apply(&mut img, &[rect], None, Mode::Fill, 5, [255, 0, 0]);
         assert_eq!(img.get_pixel(1, 1).0, [255, 0, 0, 255]);
         assert_eq!(img.get_pixel(15, 15).0, [10, 20, 30, 255]);
@@ -452,7 +462,12 @@ mod tests {
                 img.put_pixel(x, y, Rgba([10, 10, 10, 255]));
             }
         }
-        let rect = NormRect { x: 0.35, y: 0.35, w: 0.3, h: 0.3 };
+        let rect = NormRect {
+            x: 0.35,
+            y: 0.35,
+            w: 0.3,
+            h: 0.3,
+        };
         apply(&mut img, &[rect], None, Mode::Median, 5, [0, 0, 0]);
         let p = img.get_pixel(20, 20).0;
         assert!(p[0] > 150, "应填充为周边浅色，实际 {p:?}");
@@ -467,7 +482,12 @@ mod tests {
         let before = img.get_pixel(11, 11).0;
         apply(
             &mut img,
-            &[NormRect { x: 0.1, y: 0.1, w: 0.6, h: 0.6 }],
+            &[NormRect {
+                x: 0.1,
+                y: 0.1,
+                w: 0.6,
+                h: 0.6,
+            }],
             None,
             Mode::Block,
             8,

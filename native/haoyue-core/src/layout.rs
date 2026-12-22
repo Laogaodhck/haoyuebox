@@ -1,4 +1,4 @@
-//! 相纸排版引擎（对应 `js/composer.js` 的版面计算部分）。
+//! 相纸排版引擎。
 //!
 //! 版面参数为实测标定值（300DPI）：间距固定 2.4mm(28px)、四边安全边距 5mm(59px)。
 //! 这里只做纯几何计算，具体绘制（缩放、裁切线）由 UI 层按 [`Placement`] 执行，
@@ -21,11 +21,36 @@ pub struct Paper {
 }
 
 pub const PAPERS: &[Paper] = &[
-    Paper { key: "6inch", name: "六寸横版", w: 1800, h: 1200 },
-    Paper { key: "a4", name: "A4 竖版", w: 2480, h: 3508 },
-    Paper { key: "b5", name: "B5 竖版", w: 2149, h: 3035 },
-    Paper { key: "a5", name: "A5 竖版", w: 1748, h: 2480 },
-    Paper { key: "a3", name: "A3 竖版", w: 3508, h: 4961 },
+    Paper {
+        key: "6inch",
+        name: "六寸横版",
+        w: 1800,
+        h: 1200,
+    },
+    Paper {
+        key: "a4",
+        name: "A4 竖版",
+        w: 2480,
+        h: 3508,
+    },
+    Paper {
+        key: "b5",
+        name: "B5 竖版",
+        w: 2149,
+        h: 3035,
+    },
+    Paper {
+        key: "a5",
+        name: "A5 竖版",
+        w: 1748,
+        h: 2480,
+    },
+    Paper {
+        key: "a3",
+        name: "A3 竖版",
+        w: 3508,
+        h: 4961,
+    },
 ];
 
 /// 按 key 取相纸，未知回退六寸（与 JS 版一致）。
@@ -173,13 +198,7 @@ fn round_i32(v: f32) -> i32 {
 }
 
 /// 在可用区域内选出容纳张数最多的「不旋转」网格；张数相同取余料更少者。
-pub fn best_layout(
-    pw: u32,
-    ph: u32,
-    sheet_w: u32,
-    sheet_h: u32,
-    opts: &Opts,
-) -> Option<Grid> {
+pub fn best_layout(pw: u32, ph: u32, sheet_w: u32, sheet_h: u32, opts: &Opts) -> Option<Grid> {
     let (gap_x, gap_y) = opts.gaps();
     let (m_x, m_y) = opts.margins();
     let avail_w = sheet_w.saturating_sub(2 * m_x) as i64;
@@ -199,7 +218,14 @@ pub fn best_layout(
                 Some(b) => n > b.n || (n == b.n && waste < b.waste),
             };
             if better {
-                best = Some(Grid { cols, rows, w: pw, h: ph, n, waste });
+                best = Some(Grid {
+                    cols,
+                    rows,
+                    w: pw,
+                    h: ph,
+                    n,
+                    waste,
+                });
             }
         }
     }
@@ -215,11 +241,21 @@ pub fn sheet_capacity(cell_w: u32, cell_h: u32, paper_key: &str, opts: &Opts) ->
     let avail_h = p.h.saturating_sub(2 * m_y) + gap_y;
     let cols = (avail_w / (cell_w + gap_x)).max(1);
     let rows = (avail_h / (cell_h + gap_y)).max(1);
-    Capacity { cols, rows, capacity: cols * rows }
+    Capacity {
+        cols,
+        rows,
+        capacity: cols * rows,
+    }
 }
 
 /// 批量逐格排版：按顺序填格，一版放不下自动分页；每页首行统一锚定 5mm。
-pub fn layout_batch(cell_w: u32, cell_h: u32, count: u32, paper_key: &str, opts: &Opts) -> Option<BatchPlan> {
+pub fn layout_batch(
+    cell_w: u32,
+    cell_h: u32,
+    count: u32,
+    paper_key: &str,
+    opts: &Opts,
+) -> Option<BatchPlan> {
     if count == 0 {
         return None;
     }
@@ -254,7 +290,11 @@ pub fn layout_batch(cell_w: u32, cell_h: u32, count: u32, paper_key: &str, opts:
                 rotated: false,
             });
         }
-        pages.push(PagePlan { placements, rows_used, count: take });
+        pages.push(PagePlan {
+            placements,
+            rows_used,
+            count: take,
+        });
         placed += take;
     }
 
@@ -269,7 +309,13 @@ pub fn layout_batch(cell_w: u32, cell_h: u32, count: u32, paper_key: &str, opts:
 }
 
 /// 分组排版：版面纵向均分 N 组，每组一张照片独立铺满一条横带。
-pub fn layout_groups(cell_w: u32, cell_h: u32, n: u32, paper_key: &str, opts: &Opts) -> Option<GroupsPlan> {
+pub fn layout_groups(
+    cell_w: u32,
+    cell_h: u32,
+    n: u32,
+    paper_key: &str,
+    opts: &Opts,
+) -> Option<GroupsPlan> {
     if n == 0 {
         return None;
     }
@@ -305,11 +351,15 @@ pub fn layout_groups(cell_w: u32, cell_h: u32, n: u32, paper_key: &str, opts: &O
         let grid = grid?;
         any_rotated |= rotated;
 
-        let (cw, ch) = if rotated { (cell_h, cell_w) } else { (cell_w, cell_h) };
+        let (cw, ch) = if rotated {
+            (cell_h, cell_w)
+        } else {
+            (cell_w, cell_h)
+        };
         let tw = grid.cols * cw + (grid.cols - 1) * gap_x;
         let th = grid.rows * ch + (grid.rows - 1) * gap_y;
-        let start_x = opts.margin_x.unwrap_or(MARGIN) as i32
-            + round_i32((avail_w as f32 - tw as f32) / 2.0);
+        let start_x =
+            opts.margin_x.unwrap_or(MARGIN) as i32 + round_i32((avail_w as f32 - tw as f32) / 2.0);
         let start_y = m_y as i32
             + round_i32(i as f32 * (group_h + gap_y) as f32 + (group_h as f32 - th as f32) / 2.0);
 
@@ -347,7 +397,13 @@ pub fn layout_groups(cell_w: u32, cell_h: u32, n: u32, paper_key: &str, opts: &O
 }
 
 /// 精确张数排版：整版只放 `n` 张同源照片，自动选行列并居中。
-pub fn layout_exact(cell_w: u32, cell_h: u32, n: u32, paper_key: &str, opts: &Opts) -> Option<ExactPlan> {
+pub fn layout_exact(
+    cell_w: u32,
+    cell_h: u32,
+    n: u32,
+    paper_key: &str,
+    opts: &Opts,
+) -> Option<ExactPlan> {
     if n == 0 {
         return None;
     }
@@ -372,7 +428,14 @@ pub fn layout_exact(cell_w: u32, cell_h: u32, n: u32, paper_key: &str, opts: &Op
                 Some(b) => waste < b.waste,
             };
             if better {
-                best = Some(Grid { cols, rows, w, h, n, waste });
+                best = Some(Grid {
+                    cols,
+                    rows,
+                    w,
+                    h,
+                    n,
+                    waste,
+                });
             }
         }
         best

@@ -320,7 +320,7 @@ impl SheetView {
         );
         if cap.capacity > 0 {
             let gap = layout::GAP as f32 * k;
-            let margin = (self.margin_mm.max(0.0) / 25.4 * 300.0) as f32 * k;
+            let margin = (self.margin_mm.max(0.0) / 25.4 * 300.0) * k;
             let inner = rect.shrink(margin.max(4.0));
             let slot_w = (inner.width() - gap * (cap.cols.saturating_sub(1)) as f32)
                 / cap.cols.max(1) as f32;
@@ -339,11 +339,7 @@ impl SheetView {
                     let x = inner.left() + col as f32 * (slot_w + gap) + (slot_w - cw) * 0.5;
                     let y = inner.top() + row as f32 * (slot_h + gap) + (slot_h - ch) * 0.5;
                     let cell = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(cw, ch));
-                    painter.rect_filled(
-                        cell,
-                        egui::CornerRadius::same(2),
-                        p.accent_soft,
-                    );
+                    painter.rect_filled(cell, egui::CornerRadius::same(2), p.accent_soft);
                     painter.rect_stroke(
                         cell,
                         egui::CornerRadius::same(2),
@@ -361,12 +357,15 @@ impl SheetView {
             &format!(
                 "整版可排 {} 张 · 裁切线{}",
                 cap.capacity,
-                if self.cutlines { "已开启" } else { "已关闭" }
+                if self.cutlines {
+                    "已开启"
+                } else {
+                    "已关闭"
+                }
             ),
         );
         super::hint(ui, p, "导出按 300DPI 注入物理分辨率，可直接送印");
     }
-
 
     fn ui_import(
         &mut self,
@@ -433,8 +432,13 @@ impl SheetView {
                     if super::icon_button(ui, p, "上一步").clicked() {
                         self.step = 0;
                     }
-                    if super::primary_button_enabled(ui, p, !self.items.is_empty(), "下一步：预览打印")
-                        .clicked()
+                    if super::primary_button_enabled(
+                        ui,
+                        p,
+                        !self.items.is_empty(),
+                        "下一步：预览打印",
+                    )
+                    .clicked()
                     {
                         self.step = 2;
                         self.ensure_preview(ctx, toast);
@@ -488,7 +492,6 @@ impl SheetView {
         want_photo
     }
 
-
     fn total_count(&self) -> u32 {
         self.items.iter().map(|i| i.count).sum()
     }
@@ -510,13 +513,7 @@ impl SheetView {
         if total == 0 {
             return None;
         }
-        let plan = layout::layout_batch(
-            spec.px_w,
-            spec.px_h,
-            total,
-            &self.paper,
-            &self.opts(),
-        )?;
+        let plan = layout::layout_batch(spec.px_w, spec.px_h, total, &self.paper, &self.opts())?;
         let pageplan = plan.pages.get(page as usize)?;
 
         // 展开「照片 → 格序号」映射
@@ -592,7 +589,13 @@ impl SheetView {
         }
     }
 
-    fn ui_preview(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_preview(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         self.ensure_preview(ctx, toast);
         ui.horizontal_top(|ui| {
             super::pane(ui, p, self.pane_width, |ui| {
@@ -697,7 +700,14 @@ impl SheetView {
                 }
             }
         };
-        match encode::save(&path, &img, Format::Jpeg, self.quality, 300, [255, 255, 255]) {
+        match encode::save(
+            &path,
+            &img,
+            Format::Jpeg,
+            self.quality,
+            300,
+            [255, 255, 255],
+        ) {
             Ok(()) => toast.show(ctx, ToastKind::Ok, format!("已保存：{}", path.display())),
             Err(e) => toast.show(ctx, ToastKind::Err, e),
         }
@@ -718,12 +728,23 @@ impl SheetView {
                 self.paper_name(),
                 page + 1
             );
-            if let Err(e) = encode::save(&dir.join(name), &img, Format::Jpeg, self.quality, 300, [255, 255, 255]) {
+            if let Err(e) = encode::save(
+                &dir.join(name),
+                &img,
+                Format::Jpeg,
+                self.quality,
+                300,
+                [255, 255, 255],
+            ) {
                 toast.show(ctx, ToastKind::Err, e);
                 return;
             }
         }
-        toast.show(ctx, ToastKind::Ok, format!("已保存 {pages} 页到 {}", dir.display()));
+        toast.show(
+            ctx,
+            ToastKind::Ok,
+            format!("已保存 {pages} 页到 {}", dir.display()),
+        );
     }
 
     fn ui_print(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
@@ -783,7 +804,11 @@ impl SheetView {
                     self.step = 2;
                 }
                 if printers.is_empty() {
-                    ui.label(egui::RichText::new("系统未安装打印机").size(fs::SMALL).color(p.warn));
+                    ui.label(
+                        egui::RichText::new("系统未安装打印机")
+                            .size(fs::SMALL)
+                            .color(p.warn),
+                    );
                 }
             });
             super::pane_handle(ui, p, &mut self.pane_width);
@@ -799,13 +824,8 @@ impl SheetView {
                         self.paper_name(),
                         self.page + 1,
                         self.page_count().max(1),
-                        layout::sheet_capacity(
-                            spec.px_w,
-                            spec.px_h,
-                            &self.paper,
-                            &self.opts()
-                        )
-                        .capacity,
+                        layout::sheet_capacity(spec.px_w, spec.px_h, &self.paper, &self.opts())
+                            .capacity,
                         self.copies
                     ),
                 );
@@ -814,7 +834,9 @@ impl SheetView {
                     Some(tex) => {
                         super::figure(ui, p, &tex);
                     }
-                    None => super::empty_state(ui, p, "暂无打印内容", "返回上一步导入照片并生成排版"),
+                    None => {
+                        super::empty_state(ui, p, "暂无打印内容", "返回上一步导入照片并生成排版")
+                    }
                 }
                 ui.add_space(6.0);
                 super::hint(ui, p, "按相纸实际尺寸打印（六寸 102×152mm），不做任何缩放");

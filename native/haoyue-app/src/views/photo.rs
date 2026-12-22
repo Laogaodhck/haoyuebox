@@ -15,7 +15,7 @@ use image::{imageops, Rgba, RgbaImage};
 
 use crate::app::{Toast, ToastKind};
 use crate::assets;
-use crate::task::{now_secs, Job};
+use crate::task::{now_secs, parallel_chunks, Job};
 use crate::theme::{fs, Palette};
 
 pub const SUBNAV: &[&str] = &["证照生成", "图片转换", "图片压缩", "图片合成"];
@@ -48,8 +48,8 @@ impl Step {
 enum JobOutcome {
     /// 抠图完成：会话 + 蒙版。
     Matte(Box<Result<(Arc<Segmenter>, Matte), String>>),
-    /// 批量转码完成：每行一条结果。
-    Batch(Result<Vec<BatchRow>, String>),
+    /// 批量转码完成：每行一条结果 + 是否被取消。
+    Batch(Result<(Vec<BatchRow>, bool), String>),
 }
 
 struct BatchRow {
@@ -145,6 +145,10 @@ pub struct PhotoView {
     compress_fmt: CmpFmt,
     compress_quality: u8,
     compress_edge: u32,
+    /// 压缩方式：0 按质量 / 1 按目标体积（自动调质量并必要时缩小）
+    compress_mode: usize,
+    /// 目标体积（KB）
+    compress_target_kb: u32,
     compose_items: Vec<PickItem>,
     compose_mode: Mode,
     compose_cols: u32,
@@ -157,6 +161,9 @@ pub struct PhotoView {
     /// 列表缩略图缓存（图片转换 / 图片压缩）。
     thumbs: super::Thumbs,
 }
+
+#[path = "photo_tasks.rs"]
+mod photo_tasks;
 
 impl Default for PhotoView {
     fn default() -> Self {
@@ -207,6 +214,8 @@ impl Default for PhotoView {
             compress_fmt: CmpFmt::Keep,
             compress_quality: 80,
             compress_edge: 0,
+            compress_mode: 0,
+            compress_target_kb: 500,
             compose_items: Vec::new(),
             compose_mode: Mode::Horizontal,
             compose_cols: 3,
@@ -310,7 +319,13 @@ impl PhotoView {
 
     // ==================== 证照生成 ====================
 
-    fn ui_idphoto(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_idphoto(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         self.poll_job(toast, ctx);
         self.step_nav(ui, p, ctx);
 
@@ -342,7 +357,13 @@ impl PhotoView {
         }
     }
 
-    fn ui_upload(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_upload(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         ui.add_space(10.0);
         // 上传区铺满剩余高度，大窗口下不留大片空白
         let drop_h = (ui.available_height() - 6.0).max(240.0);
@@ -399,7 +420,11 @@ impl PhotoView {
             .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
         match encode::load(&path) {
             Ok(img) => {
-                self.source_name = if name.is_empty() { "证件照".to_owned() } else { name };
+                self.source_name = if name.is_empty() {
+                    "证件照".to_owned()
+                } else {
+                    name
+                };
                 let work = segment::make_work_image(&img);
                 let (w, h) = work.dimensions();
                 let k = (PREVIEW_EDGE as f32 / w.max(h) as f32).min(1.0);
@@ -489,10 +514,7 @@ impl PhotoView {
                     self.refresh_preview(ctx);
                     self.step = Step::Matte;
                     self.flat_dirty = true;
-                    crate::diag::log(
-                        "segment",
-                        &format!("抠图完成，耗时 {}ms", matte.elapsed_ms),
-                    );
+                    crate::diag::log("segment", &format!("抠图完成，耗时 {}ms", matte.elapsed_ms));
                 }
                 Err(e) => {
                     // 抠图不可用时仍可手动涂抹：给出空蒙版并直接进入换底页
@@ -511,10 +533,18 @@ impl PhotoView {
                 }
             },
             Some(JobOutcome::Batch(result)) => match result {
-                Ok(rows) => {
-                    self.batch_note = format!("完成 {} 张", rows.len());
+                Ok((rows, cancelled)) => {
+                    self.batch_note = if cancelled {
+                        format!("已取消：完成 {} 张", rows.len())
+                    } else {
+                        format!("完成 {} 张", rows.len())
+                    };
                     self.batch_rows = rows;
-                    toast.show(ctx, ToastKind::Ok, "处理完成");
+                    if cancelled {
+                        toast.show(ctx, ToastKind::Info, "已取消");
+                    } else {
+                        toast.show(ctx, ToastKind::Ok, "处理完成");
+                    }
                 }
                 Err(e) => {
                     self.batch_note = e.clone();
@@ -574,7 +604,13 @@ impl PhotoView {
         });
     }
 
-    fn matte_tools(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn matte_tools(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         super::section_title(ui, p, "修补工具");
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.erase, false, "补人像");
@@ -643,8 +679,13 @@ impl PhotoView {
                 ("灰", [200, 200, 200]),
             ] {
                 let selected = self.bg == color;
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
-                ui.painter().rect_filled(rect, 6.0, egui::Color32::from_rgb(color[0], color[1], color[2]));
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    6.0,
+                    egui::Color32::from_rgb(color[0], color[1], color[2]),
+                );
                 ui.painter().rect_stroke(
                     rect,
                     6.0,
@@ -713,10 +754,7 @@ impl PhotoView {
 
         // 指针坐标 → 预览图坐标
         let to_preview = |pos: egui::Pos2| -> (f32, f32) {
-            (
-                (pos.x - rect.left()) / scale,
-                (pos.y - rect.top()) / scale,
-            )
+            ((pos.x - rect.left()) / scale, (pos.y - rect.top()) / scale)
         };
         if let Some(pos) = resp.interact_pointer_pos() {
             let (px, py) = to_preview(pos);
@@ -959,9 +997,24 @@ impl PhotoView {
         let spec = self.spec();
         let painter = ui.painter();
         for (frac, color, label, dashed) in [
-            (spec.head.top, egui::Color32::from_rgb(255, 90, 90), "头顶线", true),
-            (spec.head.eye, egui::Color32::from_rgb(80, 190, 255), "眼线", false),
-            (spec.head.chin, egui::Color32::from_rgb(255, 200, 80), "下巴线", true),
+            (
+                spec.head.top,
+                egui::Color32::from_rgb(255, 90, 90),
+                "头顶线",
+                true,
+            ),
+            (
+                spec.head.eye,
+                egui::Color32::from_rgb(80, 190, 255),
+                "眼线",
+                false,
+            ),
+            (
+                spec.head.chin,
+                egui::Color32::from_rgb(255, 200, 80),
+                "下巴线",
+                true,
+            ),
         ] {
             let y = rect.top() + rect.height() * frac;
             let stroke = egui::Stroke::new(1.0_f32, color);
@@ -975,7 +1028,10 @@ impl PhotoView {
                     x += 10.0;
                 }
             } else {
-                painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], stroke);
+                painter.line_segment(
+                    [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                    stroke,
+                );
             }
             painter.text(
                 egui::pos2(rect.left() + 4.0, y - 12.0),
@@ -1030,7 +1086,11 @@ impl PhotoView {
             }
         }
         ui.add_space(6.0);
-        super::hint(ui, p, "拖动平移 · 滚轮或滑块缩放 · 参考线用于对齐头顶与下巴");
+        super::hint(
+            ui,
+            p,
+            "拖动平移 · 滚轮或滑块缩放 · 参考线用于对齐头顶与下巴",
+        );
     }
 
     // ---------- 导出 ----------
@@ -1076,17 +1136,28 @@ impl PhotoView {
         }
     }
 
-    fn ui_export(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_export(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         let spec = self.spec();
-        let cap = layout::sheet_capacity(
-            spec.px_w,
-            spec.px_h,
-            &self.sheet_paper,
-            &Opts::default(),
-        );
+        let cap = layout::sheet_capacity(spec.px_w, spec.px_h, &self.sheet_paper, &Opts::default());
         ui.horizontal_wrapped(|ui| {
-            super::chip(ui, p, &format!("{} {}×{}mm", spec.name, spec.mm_w, spec.mm_h), p.accent);
-            super::chip(ui, p, &format!("{}×{}px · {}DPI", spec.px_w, spec.px_h, spec.dpi), p.text_dim);
+            super::chip(
+                ui,
+                p,
+                &format!("{} {}×{}mm", spec.name, spec.mm_w, spec.mm_h),
+                p.accent,
+            );
+            super::chip(
+                ui,
+                p,
+                &format!("{}×{}px · {}DPI", spec.px_w, spec.px_h, spec.dpi),
+                p.text_dim,
+            );
             super::chip(
                 ui,
                 p,
@@ -1113,7 +1184,11 @@ impl PhotoView {
                             Format::WebP => "WebP",
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.export_fmt, Format::Jpeg, "JPG（体积小）");
+                            ui.selectable_value(
+                                &mut self.export_fmt,
+                                Format::Jpeg,
+                                "JPG（体积小）",
+                            );
                             ui.selectable_value(&mut self.export_fmt, Format::Png, "PNG（无损）");
                             ui.selectable_value(&mut self.export_fmt, Format::WebP, "WebP（无损）");
                         });
@@ -1217,7 +1292,11 @@ impl PhotoView {
                         super::hint(
                             ui,
                             p,
-                            &format!("{} · {} 张/版", layout::paper(&self.sheet_paper).name, cap.capacity),
+                            &format!(
+                                "{} · {} 张/版",
+                                layout::paper(&self.sheet_paper).name,
+                                cap.capacity
+                            ),
                         );
                     });
                 });
@@ -1239,7 +1318,11 @@ impl PhotoView {
         let spec = self.spec();
         let name = format!(
             "{}_{}{}",
-            if self.source_name.is_empty() { "证件照" } else { &self.source_name },
+            if self.source_name.is_empty() {
+                "证件照"
+            } else {
+                &self.source_name
+            },
             spec.name,
             match self.export_fmt {
                 Format::Jpeg => ".jpg",
@@ -1250,7 +1333,14 @@ impl PhotoView {
         let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else {
             return;
         };
-        match encode::save(&path, &img, self.export_fmt, self.quality, spec.dpi, [255, 255, 255]) {
+        match encode::save(
+            &path,
+            &img,
+            self.export_fmt,
+            self.quality,
+            spec.dpi,
+            [255, 255, 255],
+        ) {
             Ok(()) => toast.show(ctx, ToastKind::Ok, format!("已保存：{}", path.display())),
             Err(e) => toast.show(ctx, ToastKind::Err, e),
         }
@@ -1269,14 +1359,25 @@ impl PhotoView {
         };
         let name = format!(
             "{}_{}_{}排版.{ext}",
-            if self.source_name.is_empty() { "证件照" } else { &self.source_name },
+            if self.source_name.is_empty() {
+                "证件照"
+            } else {
+                &self.source_name
+            },
             spec.name,
             layout::paper(&self.sheet_paper).name
         );
         let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else {
             return;
         };
-        match encode::save(&path, &img, self.export_fmt, self.quality, spec.dpi, [255, 255, 255]) {
+        match encode::save(
+            &path,
+            &img,
+            self.export_fmt,
+            self.quality,
+            spec.dpi,
+            [255, 255, 255],
+        ) {
             Ok(()) => toast.show(ctx, ToastKind::Ok, format!("已保存：{}", path.display())),
             Err(e) => toast.show(ctx, ToastKind::Err, e),
         }
@@ -1284,7 +1385,13 @@ impl PhotoView {
 
     // ==================== 图片转换 ====================
 
-    fn ui_convert(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_convert(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         ui.horizontal_top(|ui| {
             super::pane(ui, p, self.pane_width, |ui| {
                 super::section_title(ui, p, "转换设置");
@@ -1359,7 +1466,7 @@ impl PhotoView {
                     super::hint(ui, p, &self.batch_note);
                 }
                 if self.job.is_some() {
-                    super::busy_row(ui, p, "处理中…");
+                    super::job_row(ui, p, "处理中…", self.job.as_ref());
                 }
             });
             super::pane_handle(ui, p, &mut self.pane_width);
@@ -1371,7 +1478,11 @@ impl PhotoView {
                             ui,
                             p,
                             &format!("{} 张", self.convert_items.len()),
-                            if self.convert_items.is_empty() { p.text_dim } else { p.accent },
+                            if self.convert_items.is_empty() {
+                                p.text_dim
+                            } else {
+                                p.accent
+                            },
                         );
                     });
                 });
@@ -1393,11 +1504,7 @@ impl PhotoView {
                                     super::thumb_cell(ui, p, tex);
                                     super::cell_dim(ui, p, format!("{:02}", i + 1));
                                     super::cell(ui, p, super::elide(&name_of(&item.path), 28));
-                                    super::cell_dim(
-                                        ui,
-                                        p,
-                                        format!("{}×{}", item.w, item.h),
-                                    );
+                                    super::cell_dim(ui, p, format!("{}×{}", item.w, item.h));
                                     super::cell_dim(ui, p, fmt_size(item.bytes));
                                 },
                             );
@@ -1424,61 +1531,15 @@ impl PhotoView {
         });
     }
 
-    fn run_convert(&mut self, toast: &mut Toast, ctx: &egui::Context) {
-        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
-            return;
-        };
-        let items: Vec<(PathBuf, String)> = self
-            .convert_items
-            .iter()
-            .map(|i| {
-                let stem = i
-                    .path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "image".to_owned());
-                let ext = self.convert_fmt.ext();
-                (i.path.clone(), format!("{stem}.{ext}"))
-            })
-            .collect();
-        let fmt = self.convert_fmt;
-        let quality = self.convert_quality;
-        let bg = self.convert_bg;
-        let now = now_secs();
-        self.batch_note.clear();
-        self.job = Some(Job::spawn("图片转换", now, move || {
-            let mut rows = Vec::new();
-            for (src, out_name) in items {
-                let before = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
-                let img = match encode::load(&src) {
-                    Ok(i) => i,
-                    Err(e) => return JobOutcome::Batch(Err(e)),
-                };
-                let out = dir.join(&out_name);
-                let result = match fmt {
-                    ConvFmt::Jpeg => encode::save(&out, &img, Format::Jpeg, quality, 300, bg),
-                    ConvFmt::Png => encode::save(&out, &img, Format::Png, quality, 300, bg),
-                    ConvFmt::Webp => encode::save(&out, &img, Format::WebP, quality, 300, bg),
-                };
-                if let Err(e) = result {
-                    return JobOutcome::Batch(Err(e));
-                }
-                let after = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-                rows.push(BatchRow {
-                    name: out_name,
-                    before,
-                    after,
-                });
-            }
-            JobOutcome::Batch(Ok(rows))
-        }));
-        let _ = toast;
-        let _ = ctx;
-    }
-
     // ==================== 图片压缩 ====================
 
-    fn ui_compress(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_compress(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         ui.horizontal_top(|ui| {
             super::pane(ui, p, self.pane_width, |ui| {
                 super::section_title(ui, p, "压缩设置");
@@ -1513,9 +1574,28 @@ impl PhotoView {
                             ui.selectable_value(&mut self.compress_fmt, CmpFmt::Png, "统一转 PNG");
                         });
                 });
-                super::slider_row(ui, p, "质量", |ui| {
-                    ui.add(egui::Slider::new(&mut self.compress_quality, 50..=100));
+                super::form_row(ui, p, "压缩方式", |ui| {
+                    ui.selectable_value(&mut self.compress_mode, 0, "按质量");
+                    ui.selectable_value(&mut self.compress_mode, 1, "按目标体积");
                 });
+                if self.compress_mode == 0 {
+                    super::slider_row(ui, p, "质量", |ui| {
+                        ui.add(egui::Slider::new(&mut self.compress_quality, 50..=100));
+                    });
+                } else {
+                    super::form_row(ui, p, "目标体积", |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut self.compress_target_kb)
+                                .range(20..=20480)
+                                .suffix(" KB"),
+                        );
+                    });
+                    super::hint(
+                        ui,
+                        p,
+                        "自动在质量 30–95 间二分取最高达标质量；仍超标则等比缩小后重试",
+                    );
+                }
                 super::form_row(ui, p, "最长边", |ui| {
                     egui::ComboBox::from_id_salt("photo-cmp-edge")
                         .width(150.0)
@@ -1552,7 +1632,7 @@ impl PhotoView {
                     super::hint(ui, p, &self.batch_note);
                 }
                 if self.job.is_some() {
-                    super::busy_row(ui, p, "处理中…");
+                    super::job_row(ui, p, "处理中…", self.job.as_ref());
                 }
             });
             super::pane_handle(ui, p, &mut self.pane_width);
@@ -1564,7 +1644,11 @@ impl PhotoView {
                             ui,
                             p,
                             &format!("{} 张", self.compress_items.len()),
-                            if self.compress_items.is_empty() { p.text_dim } else { p.accent },
+                            if self.compress_items.is_empty() {
+                                p.text_dim
+                            } else {
+                                p.accent
+                            },
                         );
                     });
                 });
@@ -1613,214 +1697,7 @@ impl PhotoView {
         });
     }
 
-    fn run_compress(&mut self, toast: &mut Toast, ctx: &egui::Context) {
-        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
-            return;
-        };
-        let items: Vec<PathBuf> = self.compress_items.iter().map(|i| i.path.clone()).collect();
-        let fmt = self.compress_fmt;
-        let quality = self.compress_quality;
-        let edge = self.compress_edge;
-        let now = now_secs();
-        self.batch_note.clear();
-        self.job = Some(Job::spawn("图片压缩", now, move || {
-            let mut rows = Vec::new();
-            for src in items {
-                let before = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
-                let img = match encode::load(&src) {
-                    Ok(i) => i,
-                    Err(e) => return JobOutcome::Batch(Err(e)),
-                };
-                let img = if edge > 0 {
-                    encode::limit_edge(&img, edge)
-                } else {
-                    img
-                };
-                let ext = src
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                let (out_fmt, out_ext) = match fmt {
-                    CmpFmt::Keep => {
-                        if ext == "png" {
-                            (Format::Png, "png")
-                        } else if ext == "webp" {
-                            (Format::WebP, "webp")
-                        } else {
-                            (Format::Jpeg, "jpg")
-                        }
-                    }
-                    CmpFmt::Jpeg => (Format::Jpeg, "jpg"),
-                    CmpFmt::Png => (Format::Png, "png"),
-                };
-                let stem = src
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "image".to_owned());
-                let out_name = format!("{stem}.{out_ext}");
-                let out = dir.join(&out_name);
-                let result = encode::save(&out, &img, out_fmt, quality, 300, [255, 255, 255]);
-                if let Err(e) = result {
-                    return JobOutcome::Batch(Err(e));
-                }
-                let after = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-                rows.push(BatchRow {
-                    name: out_name,
-                    before,
-                    after,
-                });
-            }
-            JobOutcome::Batch(Ok(rows))
-        }));
-        let _ = toast;
-        let _ = ctx;
-    }
-
     // ==================== 图片合成 ====================
-
-    fn ui_compose(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
-        ui.horizontal_top(|ui| {
-            super::pane(ui, p, self.pane_width, |ui| {
-                super::section_title(ui, p, "合成设置");
-                if super::primary_button(ui, p, "选择图片…").clicked() {
-                    if let Some(files) = rfd::FileDialog::new()
-                        .add_filter("图片", &["jpg", "jpeg", "png", "webp", "bmp"])
-                        .pick_files()
-                    {
-                        self.compose_items = pick_items(files);
-                        self.compose_image = None;
-                        self.compose_tex = None;
-                    }
-                }
-                super::hint(ui, p, &format!("已选择 {} 张", self.compose_items.len()));
-                super::divider(ui, p);
-                super::form_row(ui, p, "拼接方式", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.selectable_value(&mut self.compose_mode, Mode::Horizontal, "横向");
-                        ui.selectable_value(&mut self.compose_mode, Mode::Vertical, "纵向");
-                        ui.selectable_value(&mut self.compose_mode, Mode::Grid, "网格");
-                    });
-                });
-                if self.compose_mode == Mode::Grid {
-                    super::form_row(ui, p, "列数", |ui| {
-                        egui::ComboBox::from_id_salt("photo-compose-cols")
-                            .width(90.0)
-                            .selected_text(format!("{} 列", self.compose_cols))
-                            .show_ui(ui, |ui| {
-                                for n in 2..=5u32 {
-                                    ui.selectable_value(
-                                        &mut self.compose_cols,
-                                        n,
-                                        format!("{n} 列"),
-                                    );
-                                }
-                            });
-                    });
-                }
-                super::slider_row(ui, p, "间距", |ui| {
-                    ui.add(egui::Slider::new(&mut self.compose_gap, 0..=60).suffix(" px"));
-                });
-                super::form_row(ui, p, "背景颜色", |ui| {
-                    let mut bg = egui::Color32::from_rgb(
-                        self.compose_bg[0],
-                        self.compose_bg[1],
-                        self.compose_bg[2],
-                    );
-                    if ui.color_edit_button_srgba(&mut bg).changed() {
-                        self.compose_bg = [bg.r(), bg.g(), bg.b()];
-                    }
-                });
-                super::divider(ui, p);
-                ui.horizontal(|ui| {
-                    if super::icon_button(ui, p, "清空").clicked() {
-                        self.compose_items.clear();
-                        self.compose_image = None;
-                        self.compose_tex = None;
-                    }
-                    let can = !self.compose_items.is_empty();
-                    if super::primary_button_enabled(ui, p, can, "生成并保存").clicked() {
-                        self.save_compose(toast, ctx);
-                    }
-                });
-                super::hint(ui, p, "合成结果以 PNG 无损保存");
-            });
-            super::pane_handle(ui, p, &mut self.pane_width);
-            super::work(ui, p, |ui| {
-                ui.horizontal(|ui| {
-                    super::section_title(ui, p, "合成预览");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(img) = &self.compose_image {
-                            super::chip(
-                                ui,
-                                p,
-                                &format!("{}×{}px", img.width(), img.height()),
-                                p.text_dim,
-                            );
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                if self.compose_items.is_empty() {
-                    super::empty_state(ui, p, "暂无预览", "选择图片后会自动生成合成预览");
-                    return;
-                }
-                self.ensure_compose_preview(ctx);
-                match self.compose_tex.clone() {
-                    Some(tex) => {
-                        super::figure(ui, p, &tex);
-                    }
-                    None => super::empty_state(ui, p, "暂无预览", "请检查所选图片"),
-                }
-            });
-        });
-    }
-
-    fn ensure_compose_preview(&mut self, ctx: &egui::Context) {
-        if self.compose_tex.is_some() || self.compose_items.is_empty() {
-            return;
-        }
-        let mut images = Vec::new();
-        for item in &self.compose_items {
-            if let Ok(img) = encode::load(&item.path) {
-                images.push(img);
-            }
-        }
-        if images.is_empty() {
-            return;
-        }
-        let cols = if self.compose_mode == Mode::Grid {
-            Some(self.compose_cols)
-        } else {
-            None
-        };
-        if let Some(out) = edit::compose_images(&images, self.compose_mode, cols, self.compose_gap, self.compose_bg)
-        {
-            let preview = encode::limit_edge(&out, 1400);
-            set_texture(ctx, &mut self.compose_tex, "photo-compose", &preview);
-            self.compose_image = Some(out);
-        }
-    }
-
-    fn save_compose(&mut self, toast: &mut Toast, ctx: &egui::Context) {
-        // 重新按当前参数生成，确保保存的是最新设置
-        self.compose_tex = None;
-        self.compose_image = None;
-        self.ensure_compose_preview(ctx);
-        let Some(img) = self.compose_image.clone() else {
-            toast.show(ctx, ToastKind::Err, "合成失败：请检查所选图片");
-            return;
-        };
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name("合成图片.png")
-            .save_file()
-        else {
-            return;
-        };
-        match encode::save(&path, &img, Format::Png, 100, 300, [255, 255, 255]) {
-            Ok(()) => toast.show(ctx, ToastKind::Ok, format!("已保存：{}", path.display())),
-            Err(e) => toast.show(ctx, ToastKind::Err, e),
-        }
-    }
 }
 
 // ==================== 公共小工具 ====================
@@ -1856,7 +1733,12 @@ fn set_texture(
 /// 把全分辨率蒙版降采样到预览尺寸。
 fn downscale_mask(full: &Mask, like: &Mask) -> Mask {
     let gray = full.to_gray();
-    let resized = imageops::resize(&gray, like.w.max(1), like.h.max(1), imageops::FilterType::Triangle);
+    let resized = imageops::resize(
+        &gray,
+        like.w.max(1),
+        like.h.max(1),
+        imageops::FilterType::Triangle,
+    );
     Mask::from_gray(&resized)
 }
 
@@ -1896,7 +1778,7 @@ fn save_webp(path: &std::path::Path, img: &RgbaImage, quality: u8) -> Result<(),
     encode::save(path, img, Format::WebP, 100, 300, [255, 255, 255])
 }
 
-/// 在相纸排版图上绘制每张照片的裁切框（1px 灰线，与 Electron 版一致）。
+/// 在相纸排版图上绘制每张照片的裁切框（1px 暗灰细线）。
 fn draw_cutlines(out: &mut RgbaImage, placements: &[layout::Placement]) {
     let color = Rgba([120, 120, 120, 255]);
     let (ow, oh) = out.dimensions();

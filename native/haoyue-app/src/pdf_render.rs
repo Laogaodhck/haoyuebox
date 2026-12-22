@@ -15,7 +15,11 @@ const RENDER_SCRIPT: &str = include_str!("../../assets/scripts/pdf-render.ps1");
 /// 把 PDF 指定页渲染成图片（300DPI 下 A4 约 2480×3508）。
 ///
 /// `pages` 为 `(起始页, 结束页)`，从 1 开始；`None` 表示全部页。
-pub fn render_pdf(path: &Path, dpi: u32, pages: Option<(u32, u32)>) -> Result<Vec<RgbaImage>, String> {
+pub fn render_pdf(
+    path: &Path,
+    dpi: u32,
+    pages: Option<(u32, u32)>,
+) -> Result<Vec<RgbaImage>, String> {
     if !path.is_file() {
         return Err("PDF 文件不存在".to_owned());
     }
@@ -67,7 +71,11 @@ pub fn render_pdf(path: &Path, dpi: u32, pages: Option<(u32, u32)>) -> Result<Ve
     let mut files: Vec<PathBuf> = std::fs::read_dir(&out_dir)
         .map_err(|e| format!("读取渲染结果失败：{e}"))?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false))
+        .filter(|p| {
+            p.extension()
+                .map(|e| e.eq_ignore_ascii_case("png"))
+                .unwrap_or(false)
+        })
         .collect();
     files.sort();
     let mut images = Vec::new();

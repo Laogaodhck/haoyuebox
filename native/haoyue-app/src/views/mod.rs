@@ -69,11 +69,9 @@ fn paint_button(
     } else {
         p.text
     };
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        egui::FontId::proportional(fs::BODY),
-        fg,
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), egui::FontId::proportional(fs::BODY), fg);
     let icon_size = 15.0_f32;
     let gap = 6.0_f32;
     let pad_x = 13.0_f32;
@@ -118,11 +116,7 @@ fn paint_button(
             p.text_dim.gamma_multiply(0.75),
         )
     } else if pressed {
-        (
-            p.accent_soft,
-            egui::Stroke::new(1.0_f32, p.accent),
-            p.text,
-        )
+        (p.accent_soft, egui::Stroke::new(1.0_f32, p.accent), p.text)
     } else if hovered {
         (
             p.border,
@@ -130,11 +124,7 @@ fn paint_button(
             p.text,
         )
     } else {
-        (
-            p.hover,
-            egui::Stroke::new(1.0_f32, p.border),
-            p.text,
-        )
+        (p.hover, egui::Stroke::new(1.0_f32, p.border), p.text)
     };
 
     let painter = ui.painter().clone();
@@ -170,12 +160,7 @@ pub fn icon_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Respons
 }
 
 /// 指定图标的文本按钮。
-pub fn icon_button_with(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    icon: Icon,
-    label: &str,
-) -> egui::Response {
+pub fn icon_button_with(ui: &mut egui::Ui, p: &Palette, icon: Icon, label: &str) -> egui::Response {
     paint_button(ui, p, true, false, Some(icon), label)
 }
 
@@ -207,10 +192,8 @@ pub fn mono(ui: &mut egui::Ui, p: &Palette, text: &str) {
 /// 分隔线：比 egui 默认分隔线更淡，上下留白统一。
 pub fn divider(ui: &mut egui::Ui, p: &Palette) {
     ui.add_space(5.0);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 1.0),
-        egui::Sense::hover(),
-    );
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
     ui.painter().rect_filled(rect, 0.0, p.line());
     ui.add_space(5.0);
 }
@@ -257,8 +240,7 @@ pub fn slider_row<R>(
 
 /// 行内小图标（16px 线性图标 + 右侧间距），用于列表行前缀等场景。
 pub fn inline_icon(ui: &mut egui::Ui, icon: Icon, color: egui::Color32) -> egui::Response {
-    let (rect, resp) =
-        ui.allocate_exact_size(egui::vec2(16.0, 18.0), egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 18.0), egui::Sense::hover());
     let irect = egui::Rect::from_center_size(rect.center(), egui::vec2(15.0, 15.0));
     icons::paint(ui.painter(), irect, icon, color, 1.4);
     resp
@@ -272,12 +254,38 @@ pub fn busy_row(ui: &mut egui::Ui, p: &Palette, text: &str) {
     });
 }
 
-/// 内层分组卡片：用于在工作区内再包一层相关控件。
-pub fn card<R>(
+/// 后台任务状态行：已知总量时显示进度条，否则转圈；右侧附「取消」按钮。
+///
+/// 取消通过 `Job` 内部的原子令牌通知工作线程（协作式，在条目边界生效）。
+pub fn job_row<T: Send + 'static>(
     ui: &mut egui::Ui,
     p: &Palette,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
+    idle: &str,
+    job: Option<&crate::task::Job<T>>,
+) {
+    let Some(job) = job else {
+        return;
+    };
+    let (_done, total) = job.counts();
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - 72.0).max(120.0));
+            if total > 0 {
+                progress(ui, p, job.progress().unwrap_or(0.0), &job.status_text(idle));
+            } else {
+                busy_row(ui, p, &job.status_text(idle));
+            }
+        });
+        let cancelling = job.is_cancelled();
+        let label = if cancelling { "取消中…" } else { "取消" };
+        if icon_button_enabled(ui, p, !cancelling, label).clicked() {
+            job.cancel();
+        }
+    });
+}
+
+/// 内层分组卡片：用于在工作区内再包一层相关控件。
+pub fn card<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(p.card)
         .stroke(egui::Stroke::new(1.0_f32, p.border))
@@ -337,8 +345,7 @@ pub fn step_bar(
         ui.spacing_mut().item_spacing.x = 8.0;
         for (i, name) in steps.iter().enumerate() {
             if i > 0 {
-                let (gap, _) =
-                    ui.allocate_exact_size(egui::vec2(8.0, 30.0), egui::Sense::hover());
+                let (gap, _) = ui.allocate_exact_size(egui::vec2(8.0, 30.0), egui::Sense::hover());
                 ui.painter().text(
                     gap.center(),
                     egui::Align2::CENTER_CENTER,
@@ -359,10 +366,8 @@ pub fn step_bar(
                 )
                 .size()
                 .x;
-            let (rect, resp) = ui.allocate_exact_size(
-                egui::vec2(text_w + 44.0, 32.0),
-                egui::Sense::click(),
-            );
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(text_w + 44.0, 32.0), egui::Sense::click());
             let hovered = resp.hovered() && enabled && !active;
             let bg = if active {
                 p.accent_soft
@@ -393,7 +398,11 @@ pub fn step_bar(
                 (
                     p.accent,
                     p.on_accent(),
-                    if done { "✓".to_owned() } else { (i + 1).to_string() },
+                    if done {
+                        "✓".to_owned()
+                    } else {
+                        (i + 1).to_string()
+                    },
                 )
             } else {
                 (
@@ -402,8 +411,7 @@ pub fn step_bar(
                     (i + 1).to_string(),
                 )
             };
-            ui.painter()
-                .circle_filled(dot, 9.0, dot_bg);
+            ui.painter().circle_filled(dot, 9.0, dot_bg);
             ui.painter().text(
                 dot,
                 egui::Align2::CENTER_CENTER,
@@ -462,7 +470,11 @@ pub fn table(
 
 /// 表格单元格（主文本）。
 pub fn cell(ui: &mut egui::Ui, p: &Palette, text: impl Into<String>) {
-    ui.label(egui::RichText::new(text.into()).size(fs::BODY).color(p.text));
+    ui.label(
+        egui::RichText::new(text.into())
+            .size(fs::BODY)
+            .color(p.text),
+    );
 }
 
 /// 表格单元格（次要文本）。
@@ -654,12 +666,14 @@ pub fn danger_button(ui: &mut egui::Ui, p: &Palette, text: &str) -> egui::Respon
 #[allow(dead_code)]
 pub fn chip(ui: &mut egui::Ui, p: &Palette, text: &str, color: egui::Color32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(ui.painter().layout_no_wrap(
-            text.to_owned(),
-            egui::FontId::proportional(fs::TINY),
-            color,
-        ).size().x + 16.0,
-         19.0),
+        egui::vec2(
+            ui.painter()
+                .layout_no_wrap(text.to_owned(), egui::FontId::proportional(fs::TINY), color)
+                .size()
+                .x
+                + 16.0,
+            19.0,
+        ),
         egui::Sense::hover(),
     );
     let bg = if p.card.r() > 128 {
@@ -667,7 +681,8 @@ pub fn chip(ui: &mut egui::Ui, p: &Palette, text: &str, color: egui::Color32) ->
     } else {
         color.gamma_multiply(0.22)
     };
-    ui.painter().rect_filled(rect, egui::CornerRadius::same(radius::SM), bg);
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(radius::SM), bg);
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -682,11 +697,7 @@ pub fn chip(ui: &mut egui::Ui, p: &Palette, text: &str, color: egui::Color32) ->
 pub fn empty_state(ui: &mut egui::Ui, p: &Palette, title: &str, desc: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(28.0);
-        ui.label(
-            egui::RichText::new("◌")
-                .size(30.0)
-                .color(p.border),
-        );
+        ui.label(egui::RichText::new("◌").size(30.0).color(p.border));
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(title)
@@ -707,11 +718,17 @@ pub fn subnav(ui: &mut egui::Ui, p: &Palette, items: &[&str], current: &mut usiz
     ui.horizontal_wrapped(|ui| {
         for (idx, name) in items.iter().enumerate() {
             let active = *current == idx;
-            let text = egui::RichText::new(*name)
-                .size(fs::BODY)
-                .color(if active { p.text } else { p.text_dim });
+            let text = egui::RichText::new(*name).size(fs::BODY).color(if active {
+                p.text
+            } else {
+                p.text_dim
+            });
             let btn = egui::Button::new(text)
-                .fill(if active { p.accent_soft } else { egui::Color32::TRANSPARENT })
+                .fill(if active {
+                    p.accent_soft
+                } else {
+                    egui::Color32::TRANSPARENT
+                })
                 .corner_radius(radius::SM);
             let resp = ui.add(btn);
             if active {
@@ -791,11 +808,7 @@ pub fn pane<R>(
 }
 
 /// 右侧工作区容器：浅底卡片 + 内边距 + 撑满高度，与左侧参数栏形成对等两栏。
-pub fn work<R>(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
+pub fn work<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let h = (ui.available_height() - 2.0).max(120.0);
     egui::Frame::new()
         .fill(p.card)
@@ -817,10 +830,8 @@ pub fn work<R>(
 pub fn pane_handle(ui: &mut egui::Ui, p: &Palette, width: &mut f32) -> (bool, bool) {
     let total = ui.available_width();
     let max_w = (total * 0.62).clamp(280.0, 560.0);
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(8.0, ui.available_height()),
-        egui::Sense::drag(),
-    );
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(8.0, ui.available_height()), egui::Sense::drag());
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         ui.painter().line_segment(
@@ -852,10 +863,7 @@ pub fn module_card(
     desc: &str,
     width: f32,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(
-        egui::vec2(width, 94.0),
-        egui::Sense::click(),
-    );
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 94.0), egui::Sense::click());
     let hovered = resp.hovered();
     let painter = ui.painter();
     painter.rect(
@@ -865,10 +873,8 @@ pub fn module_card(
         egui::Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
         egui::StrokeKind::Inside,
     );
-    let badge_rect = egui::Rect::from_min_size(
-        rect.min + egui::vec2(14.0, 14.0),
-        egui::vec2(32.0, 32.0),
-    );
+    let badge_rect =
+        egui::Rect::from_min_size(rect.min + egui::vec2(14.0, 14.0), egui::vec2(32.0, 32.0));
     painter.rect_filled(badge_rect, egui::CornerRadius::same(10), p.accent_soft);
     painter.text(
         badge_rect.center(),
@@ -900,7 +906,36 @@ pub fn module_card(
         egui::Align2::RIGHT_CENTER,
         "›",
         egui::FontId::proportional(16.0),
-        if hovered { p.accent } else { p.text_dim.gamma_multiply(0.8) },
+        if hovered {
+            p.accent
+        } else {
+            p.text_dim.gamma_multiply(0.8)
+        },
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elide_按字符截断并加省略号() {
+        assert_eq!(elide("你好世界", 4), "你好世界");
+        assert_eq!(elide("你好世界", 2), "你好…");
+        assert_eq!(elide("", 3), "");
+        assert_eq!(elide("abc", 0), "…");
+    }
+
+    #[test]
+    fn mix_线性插值与边界钳制() {
+        let a = egui::Color32::from_rgb(0, 100, 200);
+        let b = egui::Color32::from_rgb(100, 200, 0);
+        assert_eq!(mix(a, b, 0.0), a);
+        assert_eq!(mix(a, b, 1.0), b);
+        let m = mix(a, b, 0.5);
+        assert_eq!((m.r(), m.g(), m.b()), (50, 150, 100));
+        assert_eq!(mix(a, b, -1.0), a);
+        assert_eq!(mix(a, b, 2.0), b);
+    }
 }

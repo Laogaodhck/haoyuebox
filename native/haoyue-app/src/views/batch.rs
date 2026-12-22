@@ -7,7 +7,10 @@ use haoyue_core::encode::{self, Format};
 use image::RgbaImage;
 
 use crate::app::{Toast, ToastKind};
-use crate::task::{now_secs, Job};
+use crate::task::{now_secs, parallel_chunks, Job};
+
+#[path = "batch_tasks.rs"]
+mod batch_tasks;
 use crate::theme::Palette;
 
 pub const TABS: &[&str] = &["批量重命名", "去除水印", "格式转换", "体积优化", "批量打印"];
@@ -90,22 +93,20 @@ fn invalid_stem(stem: &str) -> bool {
     if trimmed.is_empty() || trimmed.ends_with('.') || trimmed.ends_with(' ') {
         return true;
     }
-    if trimmed
-        .chars()
-        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (c as u32) < 0x20)
-    {
+    if trimmed.chars().any(|c| {
+        matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || (c as u32) < 0x20
+    }) {
         return true;
     }
     const RESERVED: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
     let upper = trimmed.to_ascii_uppercase();
     RESERVED.contains(&upper.as_str())
 }
 
 /// 水印九宫格位置（文档水印复用）。
-
 pub struct BatchView {
     pub tab: usize,
     /// 左参数栏宽度（可拖拽，0 表示未初始化）
@@ -153,6 +154,10 @@ pub struct BatchView {
     // 压缩
     cmp_quality: u8,
     cmp_edge: u32,
+    /// 压缩方式：0 按质量 / 1 按目标体积
+    cmp_mode: usize,
+    /// 目标体积（KB）
+    cmp_target_kb: u32,
     // 打印
     printer: String,
     copies: u32,
@@ -210,6 +215,8 @@ impl Default for BatchView {
             bg: [255, 255, 255],
             cmp_quality: 80,
             cmp_edge: 0,
+            cmp_mode: 0,
+            cmp_target_kb: 500,
             printer: String::new(),
             copies: 1,
             printers: Vec::new(),
@@ -228,7 +235,12 @@ impl BatchView {
     pub fn ui(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
         self.poll_job(toast, ctx);
         super::panel(ui, p, |ui| {
-            super::page_header(ui, p, "批量工具", "批量重命名 · 去水印 · 格式转换 · 体积优化 · 批量打印");
+            super::page_header(
+                ui,
+                p,
+                "批量工具",
+                "批量重命名 · 去水印 · 格式转换 · 体积优化 · 批量打印",
+            );
             super::subnav(ui, p, TABS, &mut self.tab);
             super::divider(ui, p);
             ui.horizontal_top(|ui| {
@@ -260,8 +272,7 @@ impl BatchView {
         }
         let mut n = 0usize;
         for path in paths {
-            let ok = path
-                .is_file()
+            let ok = path.is_file()
                 && path
                     .extension()
                     .map(|e| {
@@ -301,9 +312,14 @@ impl BatchView {
         match job.poll() {
             Some(result) => match result {
                 Ok(msg) => {
+                    let cancelled = msg.starts_with("已取消");
                     self.note = msg;
-                    toast.show(ctx, ToastKind::Ok, "处理完成");
-                    self.refresh_preview();
+                    if cancelled {
+                        toast.show(ctx, ToastKind::Info, "已取消");
+                    } else {
+                        toast.show(ctx, ToastKind::Ok, "处理完成");
+                        self.refresh_preview();
+                    }
                 }
                 Err(e) => {
                     self.note = e.clone();
@@ -385,8 +401,12 @@ impl BatchView {
             .collect();
         files.sort_by(|a, b| {
             natural_cmp(
-                &a.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
-                &b.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                &a.file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                &b.file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default(),
             )
         });
         files
@@ -394,10 +414,11 @@ impl BatchView {
 
     fn auto_stem(&self, i: usize) -> String {
         format!(
-            "{}{}{}",
+            "{}{}{:0width$}",
             self.base,
             self.sep,
-            format!("{:0width$}", self.start + i as u32, width = self.digits as usize)
+            self.start + i as u32,
+            width = self.digits as usize
         )
     }
 
@@ -446,8 +467,7 @@ impl BatchView {
             .enumerate()
             .map(|(i, (src, _))| self.new_file_name(i, src))
             .collect();
-        let mut counts: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for name in &new_names {
             *counts.entry(name.to_ascii_lowercase()).or_insert(0) += 1;
         }
@@ -533,7 +553,13 @@ impl BatchView {
 
     // ---------- 重命名 ----------
 
-    fn ui_rename(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_rename(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         super::section_title(ui, p, "重命名规则");
         super::toolbar(ui, |ui| {
             if super::icon_button(ui, p, "选择文件夹…").clicked() {
@@ -617,10 +643,11 @@ impl BatchView {
             ui,
             p,
             &format!(
-                "示例：{}{}{}",
+                "示例：{}{}{:0width$}",
                 self.base,
                 self.sep,
-                format!("{:0width$}", self.start, width = self.digits as usize)
+                self.start,
+                width = self.digits as usize
             ),
         );
         super::hint(
@@ -639,7 +666,7 @@ impl BatchView {
                 ui,
                 p,
                 !self.preview.is_empty()
-                    && self.rename_status().iter().any(|s| *s == RenameStatus::Ok)
+                    && self.rename_status().contains(&RenameStatus::Ok)
                     && !self.busy(),
                 "执行重命名",
             )
@@ -649,70 +676,22 @@ impl BatchView {
             }
         });
         if self.busy() {
-            super::busy_row(ui, p, "处理中…");
+            super::job_row(ui, p, "处理中…", self.job.as_ref());
         }
         if !self.note.is_empty() {
             super::hint(ui, p, &self.note);
         }
     }
 
-    fn run_rename(&mut self, toast: &mut Toast, ctx: &egui::Context) {
-        let dir = match &self.dir {
-            Some(d) => d.clone(),
-            None => return,
-        };
-        let statuses = self.rename_status();
-        let mut pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut skipped_pre = 0usize;
-        for (i, (src, _)) in self.preview.iter().enumerate() {
-            match statuses.get(i).copied().unwrap_or(RenameStatus::Ok) {
-                RenameStatus::Ok => {
-                    let dst = self.new_file_name(i, src);
-                    pairs.push((src.clone(), dir.join(dst)));
-                }
-                _ => skipped_pre += 1,
-            }
-        }
-        if pairs.is_empty() {
-            toast.show(ctx, ToastKind::Info, "没有可重命名的文件");
-            return;
-        }
-        let now = now_secs();
-        self.job = Some(Job::spawn("批量重命名", now, move || {
-            let mut done = 0usize;
-            let mut skipped = skipped_pre;
-            // 先重命名到临时名，避免 A→B 与 B→C 目标冲突
-            let mut temp: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
-            for (i, (src, dst)) in pairs.iter().enumerate() {
-                let tmp = dir.join(format!(".haoyue-rename-{}-{i}.tmp", std::process::id()));
-                match std::fs::rename(src, &tmp) {
-                    Ok(()) => temp.push((tmp, dst.clone(), src.clone())),
-                    Err(_) => skipped += 1,
-                }
-            }
-            for (tmp, dst, src) in temp {
-                if dst.exists() {
-                    let _ = std::fs::rename(&tmp, &src);
-                    skipped += 1;
-                    continue;
-                }
-                match std::fs::rename(&tmp, &dst) {
-                    Ok(()) => done += 1,
-                    Err(_) => {
-                        let _ = std::fs::rename(&tmp, &src);
-                        skipped += 1;
-                    }
-                }
-            }
-            Ok(format!("已重命名 {done} 个文件，跳过 {skipped} 个"))
-        }));
-        let _ = toast;
-        let _ = ctx;
-    }
-
     // ---------- 去除水印 ----------
 
-    fn ui_dewatermark(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_dewatermark(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         super::section_title(ui, p, "去水印设置");
         super::toolbar(ui, |ui| {
             if super::icon_button(ui, p, "选择文件夹…").clicked() {
@@ -757,7 +736,11 @@ impl BatchView {
                 }
             });
         }
-        super::hint(ui, p, "在右侧预览图上框选或涂抹水印；选区与蒙版按比例应用到全部图片");
+        super::hint(
+            ui,
+            p,
+            "在右侧预览图上框选或涂抹水印；选区与蒙版按比例应用到全部图片",
+        );
         super::divider(ui, p);
         super::form_row(ui, p, "工具", |ui| {
             for (i, name) in ["框选", "涂抹", "擦除"].iter().enumerate() {
@@ -774,18 +757,15 @@ impl BatchView {
             });
         }
         super::toolbar(ui, |ui| {
-            if super::icon_button_enabled(ui, p, !self.dw_rects.is_empty(), "撤销上一处")
-                .clicked()
+            if super::icon_button_enabled(ui, p, !self.dw_rects.is_empty(), "撤销上一处").clicked()
             {
                 self.dw_rects.pop();
             }
-            if super::icon_button_enabled(ui, p, !self.dw_rects.is_empty(), "清空框选")
-                .clicked()
+            if super::icon_button_enabled(ui, p, !self.dw_rects.is_empty(), "清空框选").clicked()
             {
                 self.dw_rects.clear();
             }
-            if super::icon_button_enabled(ui, p, !self.dw_strokes.is_empty(), "清空涂抹")
-                .clicked()
+            if super::icon_button_enabled(ui, p, !self.dw_strokes.is_empty(), "清空涂抹").clicked()
             {
                 self.dw_strokes.clear();
                 self.dw_mask_tex = None;
@@ -833,7 +813,7 @@ impl BatchView {
             self.run_dewatermark(toast, ctx);
         }
         if self.busy() {
-            super::busy_row(ui, p, "处理中…");
+            super::job_row(ui, p, "处理中…", self.job.as_ref());
         }
         if !self.note.is_empty() {
             super::hint(ui, p, &self.note);
@@ -904,70 +884,15 @@ impl BatchView {
         }
     }
 
-    fn run_dewatermark(&mut self, toast: &mut Toast, ctx: &egui::Context) {
-        use haoyue_core::dewatermark;
-        let files = self.source_files();
-        if files.is_empty() {
-            toast.show(ctx, ToastKind::Err, "没有可处理的图片");
-            return;
-        }
-        let out_dir = PathBuf::from(&self.out_dir);
-        let overwrite = self.dw_overwrite;
-        let rects = self.dw_rects.clone();
-        let strokes = self.dw_strokes.clone();
-        let mode = dewatermark::Mode::from_index(self.dw_mode);
-        let strength = self.dw_strength;
-        let color = self.dw_color;
-        self.job = Some(Job::spawn("批量去水印", now_secs(), move || {
-            let mut done = 0;
-            for path in files {
-                let Ok(img) = encode::load(&path) else {
-                    continue;
-                };
-                let mut out = img;
-                // 涂抹按比例重放到每张图的实际尺寸
-                let mask = if strokes.is_empty() {
-                    None
-                } else {
-                    Some(dewatermark::rasterize_mask(
-                        out.width(),
-                        out.height(),
-                        &strokes,
-                    ))
-                };
-                dewatermark::apply(&mut out, &rects, mask.as_deref(), mode, strength, color);
-                let stem = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "image".to_owned());
-                let ext = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
-                // BMP/GIF 无对应编码器，统一落到 PNG
-                let (fmt, ext_out) = match ext.as_str() {
-                    "jpg" | "jpeg" => (Format::Jpeg, "jpg"),
-                    "webp" => (Format::WebP, "webp"),
-                    _ => (Format::Png, "png"),
-                };
-                let can_overwrite =
-                    overwrite && matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp");
-                let target = if can_overwrite {
-                    path.clone()
-                } else {
-                    out_dir.join(format!("{stem}-无水印.{ext_out}"))
-                };
-                if encode::save(&target, &out, fmt, 92, 300, [255, 255, 255]).is_ok() {
-                    done += 1;
-                }
-            }
-            Ok(format!("已处理 {done} 张图片"))
-        }));
-    }
-
     // ---------- 格式转换 ----------
 
-    fn ui_convert(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_convert(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         super::section_title(ui, p, "转换设置");
         super::toolbar(ui, |ui| {
             if super::icon_button(ui, p, "选择文件夹…").clicked() {
@@ -1021,72 +946,22 @@ impl BatchView {
             self.run_convert(toast, ctx);
         }
         if self.busy() {
-            super::busy_row(ui, p, "处理中…");
+            super::job_row(ui, p, "处理中…", self.job.as_ref());
         }
         if !self.note.is_empty() {
             super::hint(ui, p, &self.note);
         }
     }
 
-    fn run_convert(&mut self, toast: &mut Toast, ctx: &egui::Context) {
-        let files = self.source_files();
-        if files.is_empty() {
-            toast.show(ctx, ToastKind::Err, "所选文件夹没有可转换的图片");
-            return;
-        }
-        let out_dir = PathBuf::from(&self.out_dir);
-        let fmt = self.fmt;
-        let quality = self.quality;
-        let bg = self.bg;
-        let merge = fmt == 3;
-        let now = now_secs();
-        self.job = Some(Job::spawn("格式转换", now, move || {
-            let mut done = 0;
-            let mut pages = Vec::new();
-            for path in files {
-                let Ok(img) = encode::load(&path) else {
-                    continue;
-                };
-                let ext = match fmt {
-                    0 => "jpg",
-                    1 => "png",
-                    2 => "webp",
-                    _ => "pdf",
-                };
-                let stem = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "image".to_owned());
-                if merge {
-                    pages.push(img);
-                    done += 1;
-                    continue;
-                }
-                let target = out_dir.join(format!("{stem}.{ext}"));
-                let format = match ext {
-                    "png" => Format::Png,
-                    "webp" => Format::WebP,
-                    _ => Format::Jpeg,
-                };
-                if encode::save(&target, &img, format, quality, 300, bg).is_ok() {
-                    done += 1;
-                }
-            }
-            if merge {
-                if pages.is_empty() {
-                    return Err("没有可转换的图片".to_owned());
-                }
-                let bytes = crate::pdf::images_to_pdf(&pages, 300.0)?;
-                let target = out_dir.join("合并输出.pdf");
-                std::fs::write(&target, bytes).map_err(|e| format!("写入 PDF 失败：{e}"))?;
-            }
-            Ok(format!("已转换 {done} 张图片"))
-        }));
-    }
-
     // ---------- 压缩优化 ----------
 
-    fn ui_optimize(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_optimize(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         super::section_title(ui, p, "压缩设置");
         super::toolbar(ui, |ui| {
             if super::icon_button(ui, p, "选择文件夹…").clicked() {
@@ -1095,9 +970,28 @@ impl BatchView {
         });
         super::hint(ui, p, &self.source_label());
         super::divider(ui, p);
-        super::slider_row(ui, p, "JPEG 质量", |ui| {
-            ui.add(egui::Slider::new(&mut self.cmp_quality, 50..=100));
+        super::form_row(ui, p, "压缩方式", |ui| {
+            ui.selectable_value(&mut self.cmp_mode, 0, "按质量");
+            ui.selectable_value(&mut self.cmp_mode, 1, "按目标体积");
         });
+        if self.cmp_mode == 0 {
+            super::slider_row(ui, p, "JPEG 质量", |ui| {
+                ui.add(egui::Slider::new(&mut self.cmp_quality, 50..=100));
+            });
+        } else {
+            super::form_row(ui, p, "目标体积", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.cmp_target_kb)
+                        .range(20..=20480)
+                        .suffix(" KB"),
+                );
+            });
+            super::hint(
+                ui,
+                p,
+                "自动在质量 30–95 间二分取最高达标质量；仍超标则等比缩小后重试",
+            );
+        }
         super::form_row(ui, p, "最长边", |ui| {
             egui::ComboBox::from_id_salt("batch-edge")
                 .width(170.0)
@@ -1139,53 +1033,11 @@ impl BatchView {
             self.run_optimize(toast, ctx);
         }
         if self.busy() {
-            super::busy_row(ui, p, "处理中…");
+            super::job_row(ui, p, "处理中…", self.job.as_ref());
         }
         if !self.note.is_empty() {
             super::hint(ui, p, &self.note);
         }
-    }
-
-    fn run_optimize(&mut self, toast: &mut Toast, ctx: &egui::Context) {
-        let files = self.source_files();
-        if files.is_empty() {
-            toast.show(ctx, ToastKind::Err, "所选文件夹没有图片");
-            return;
-        }
-        let out_dir = PathBuf::from(&self.out_dir);
-        let quality = self.cmp_quality;
-        let edge = self.cmp_edge;
-        let now = now_secs();
-        self.job = Some(Job::spawn("压缩优化", now, move || {
-            let mut done = 0;
-            let mut before_total = 0u64;
-            let mut after_total = 0u64;
-            for path in files {
-                let Ok(img) = encode::load(&path) else {
-                    continue;
-                };
-                let img = if edge > 0 {
-                    encode::limit_edge(&img, edge)
-                } else {
-                    img
-                };
-                let stem = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "image".to_owned());
-                let target = out_dir.join(format!("{stem}.jpg"));
-                before_total += std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                if encode::save(&target, &img, Format::Jpeg, quality, 300, [255, 255, 255]).is_ok() {
-                    after_total += std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
-                    done += 1;
-                }
-            }
-            Ok(format!(
-                "已压缩 {done} 张：{:.1} MB → {:.1} MB",
-                before_total as f64 / 1048576.0,
-                after_total as f64 / 1048576.0
-            ))
-        }));
     }
 
     // ---------- 批量打印 ----------
@@ -1231,7 +1083,14 @@ impl BatchView {
             }
         });
         super::form_row(ui, p, "纸张", |ui| {
-            let labels = ["A4（210×297）", "B5（182×257）", "A5（148×210）", "A3（297×420）", "Letter", "4×6 照片纸"];
+            let labels = [
+                "A4（210×297）",
+                "B5（182×257）",
+                "A5（148×210）",
+                "A3（297×420）",
+                "Letter",
+                "4×6 照片纸",
+            ];
             egui::ComboBox::from_id_salt("batch-prn-paper")
                 .width(140.0)
                 .selected_text(labels[self.prn_paper.min(5)])
@@ -1255,7 +1114,11 @@ impl BatchView {
             }
         });
         if self.prn_rot_map.is_empty() {
-            super::hint(ui, p, "逐张微调：右侧列表每行的「旋转 90°」可单独覆盖统一角度");
+            super::hint(
+                ui,
+                p,
+                "逐张微调：右侧列表每行的「旋转 90°」可单独覆盖统一角度",
+            );
         } else {
             ui.horizontal(|ui| {
                 super::hint(
@@ -1293,7 +1156,8 @@ impl BatchView {
                     .map(|f| (f.clone(), self.prn_rotation(f) as u32 * 90))
                     .collect();
                 let now = now_secs();
-                self.job = Some(Job::spawn("批量打印", now, move || {
+                let total = page_rots.len();
+                self.job = Some(Job::spawn_ctx("批量打印", now, total, move |ctx| {
                     // 按纸张盒式生成页面：300DPI 像素尺寸对应实际纸张物理尺寸
                     let px_per_mm = 300.0 / 25.4;
                     let page_w = ((pw * px_per_mm).round() as u32).max(1);
@@ -1301,12 +1165,15 @@ impl BatchView {
                     let mut pages: Vec<RgbaImage> = Vec::new();
                     let mut skipped = 0usize;
                     for (path, rotate) in &page_rots {
+                        if ctx.cancelled() {
+                            return Ok("已取消：未发送打印任务".to_owned());
+                        }
                         match encode::load(path) {
-                            Ok(img) => pages.push(compose_print_page(
-                                &img, page_w, page_h, *rotate, margin_mm,
-                            )),
+                            Ok(img) => pages
+                                .push(compose_print_page(&img, page_w, page_h, *rotate, margin_mm)),
                             Err(_) => skipped += 1,
                         }
+                        ctx.inc();
                     }
                     if pages.is_empty() {
                         return Err(format!("没有可打印的图片（跳过 {skipped} 个）"));
@@ -1322,403 +1189,10 @@ impl BatchView {
             }
         }
         if self.busy() {
-            super::busy_row(ui, p, "正在发送打印任务…");
+            super::job_row(ui, p, "正在发送打印任务…", self.job.as_ref());
         }
         if !self.note.is_empty() {
             super::hint(ui, p, &self.note);
-        }
-    }
-
-    // ---------- 右侧文件列表 ----------
-
-    fn ui_stage(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        // 去水印页：右侧是带框选交互的预览图
-        if self.tab == 1 {
-            self.dw_stage(ui, p);
-            return;
-        }
-        let title = match self.tab {
-            0 => "重命名预览",
-            1 => "待去除水印图片",
-            2 => "待转换图片",
-            3 => "待压缩图片",
-            _ => "待打印图片",
-        };
-        let count = if self.tab == 0 {
-            self.preview.len()
-        } else {
-            self.source_files().len()
-        };
-        ui.horizontal(|ui| {
-            super::section_title(ui, p, title);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                super::chip(
-                    ui,
-                    p,
-                    &format!("{count} 项"),
-                    if count == 0 { p.text_dim } else { p.accent },
-                );
-            });
-        });
-        ui.add_space(6.0);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.tab == 0 {
-                    if self.preview.is_empty() {
-                        super::empty_state(ui, p, "暂无重命名预览", "先在左侧选择文件夹");
-                        return;
-                    }
-                    let statuses = self.rename_status();
-                    let snapshot: Vec<(String, String, String, RenameStatus)> = self
-                        .preview
-                        .iter()
-                        .enumerate()
-                        .map(|(i, (src, _))| {
-                            let old = src
-                                .file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_default();
-                            let custom = self.rename_custom.get(i).cloned().unwrap_or_default();
-                            let new_name = self.new_file_name(i, src);
-                            (
-                                old,
-                                custom,
-                                new_name,
-                                statuses.get(i).copied().unwrap_or(RenameStatus::Ok),
-                            )
-                        })
-                        .collect();
-                    let mut edited: Option<(usize, String)> = None;
-                    let preview_paths: Vec<PathBuf> = self
-                        .preview
-                        .iter()
-                        .map(|(src, _)| src.clone())
-                        .collect();
-                    super::table(
-                        ui,
-                        p,
-                        &["缩略图", "序号", "原文件名", "新文件名（可编辑）", "状态"],
-                        snapshot.len(),
-                        |ui, i| {
-                            let (old, custom, _new_name, status) = &snapshot[i];
-                            let tex = self.thumbs.get_at(ui.ctx(), &preview_paths[i], i);
-                            super::thumb_cell(ui, p, tex);
-                            super::cell_dim(ui, p, format!("{:02}", i + 1));
-                            super::cell_dim(ui, p, super::elide(old, 26));
-                            let mut txt = custom.clone();
-                            let ext = old.rsplit_once('.').map(|(_, e)| format!(".{e}")).unwrap_or_default();
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut txt)
-                                            .desired_width(150.0)
-                                            .hint_text(format!("{}{}", self.auto_stem(i), ext)),
-                                    )
-                                    .changed()
-                                {
-                                    edited = Some((i, txt.clone()));
-                                }
-                                ui.label(
-                                    egui::RichText::new(&ext)
-                                        .size(crate::theme::fs::SMALL)
-                                        .color(p.text_dim),
-                                );
-                            });
-                            let color = match status {
-                                RenameStatus::Ok => p.green,
-                                RenameStatus::Same => p.text_dim,
-                                _ => p.danger,
-                            };
-                            ui.label(
-                                egui::RichText::new(status.label())
-                                    .size(crate::theme::fs::SMALL)
-                                    .color(color),
-                            );
-                        },
-                    );
-                    if let Some((i, txt)) = edited {
-                        if let Some(c) = self.rename_custom.get_mut(i) {
-                            *c = txt;
-                        }
-                        self.refresh_preview();
-                    }
-                } else if self.tab == 4 {
-                    let files = self.source_files();
-                    if files.is_empty() {
-                        super::empty_state(ui, p, "尚未选择图片", "先选择文件夹或图片，再执行批处理");
-                        return;
-                    }
-                    let rows: Vec<(String, usize, bool)> = files
-                        .iter()
-                        .map(|f| {
-                            (
-                                f.file_name()
-                                    .map(|s| s.to_string_lossy().to_string())
-                                    .unwrap_or_default(),
-                                self.prn_rotation(f),
-                                self.prn_rot_map.contains_key(f),
-                            )
-                        })
-                        .collect();
-                    // 0..=3 设为该档，4 表示清除逐张覆盖
-                    let mut action: Option<(usize, usize)> = None;
-                    super::table(
-                        ui,
-                        p,
-                        &["缩略图", "序号", "文件名", "旋转", "操作"],
-                        rows.len(),
-                        |ui, i| {
-                            let (name, rot, overridden) = &rows[i];
-                            let tex = self.thumbs.get_at(ui.ctx(), &files[i], i);
-                            super::thumb_cell(ui, p, tex);
-                            super::cell_dim(ui, p, format!("{:02}", i + 1));
-                            super::cell(ui, p, super::elide(name, 36));
-                            ui.label(
-                                egui::RichText::new(format!("{}°", rot * 90))
-                                    .size(crate::theme::fs::SMALL)
-                                    .color(if *overridden { p.accent } else { p.text_dim }),
-                            );
-                            ui.horizontal(|ui| {
-                                if super::icon_button(ui, p, "旋转 90°").clicked() {
-                                    action = Some((i, (rot + 1) % 4));
-                                }
-                                if *overridden && super::icon_button(ui, p, "重置").clicked() {
-                                    action = Some((i, 4));
-                                }
-                            });
-                        },
-                    );
-                    if let Some((i, v)) = action {
-                        if let Some(path) = files.get(i) {
-                            if v >= 4 {
-                                self.prn_rot_map.remove(path);
-                            } else {
-                                self.prn_rot_map.insert(path.clone(), v);
-                            }
-                        }
-                    }
-                } else {
-                    let files = self.source_files();
-                    if files.is_empty() {
-                        super::empty_state(ui, p, "尚未选择图片", "先选择文件夹或图片，再执行批处理");
-                        return;
-                    }
-                    super::table(
-                        ui,
-                        p,
-                        &["缩略图", "序号", "文件名"],
-                        files.len(),
-                        |ui, i| {
-                            let tex = self.thumbs.get_at(ui.ctx(), &files[i], i);
-                            super::thumb_cell(ui, p, tex);
-                            super::cell_dim(ui, p, format!("{:02}", i + 1));
-                            super::cell(
-                                ui,
-                                p,
-                                super::elide(
-                                    &files[i]
-                                        .file_name()
-                                        .map(|s| s.to_string_lossy().to_string())
-                                        .unwrap_or_default(),
-                                    40,
-                                ),
-                            );
-                        },
-                    );
-                }
-            });
-    }
-
-    /// 去水印预览：框选 / 涂抹 / 擦除 + 选区与蒙版叠加显示。
-    fn dw_stage(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        use haoyue_core::dewatermark::{NormRect, Stroke};
-
-        let ctx = ui.ctx().clone();
-        self.ensure_dw_preview(&ctx);
-        super::hint(
-            ui,
-            p,
-            match self.dw_tool {
-                0 => "在预览图上拖拽框选水印区域",
-                1 => "按住左键涂抹水印区域",
-                _ => "按住左键擦掉多余的涂抹",
-            },
-        );
-        let Some(tex) = self.dw_tex.clone() else {
-            super::empty_state(ui, p, "先选择图片或文件夹", "选择后可在预览图上框选或涂抹水印");
-            return;
-        };
-        let size = tex.size_vec2();
-        let avail = ui.available_size() - egui::vec2(0.0, 8.0);
-        let scale = (avail.x / size.x).min(avail.y / size.y).min(1.0);
-        let draw = size * scale;
-        let (rect, resp) = ui.allocate_exact_size(draw, egui::Sense::click_and_drag());
-        ui.painter().rect_filled(rect.expand(2.0), 6.0, p.card);
-        ui.painter().image(
-            tex.id(),
-            rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            egui::Color32::WHITE,
-        );
-
-        let norm = |pos: egui::Pos2| -> (f32, f32) {
-            (
-                ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0),
-                ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0),
-            )
-        };
-
-        // ---- 涂抹 / 擦除 ----
-        if self.dw_tool != 0 {
-            let erase = self.dw_tool == 2;
-            let radius = self.dw_brush as f32 / 200.0; // 滑块为直径百分比
-            let down = resp.is_pointer_button_down_on() || resp.dragged() || resp.drag_started();
-            let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
-            let pos = resp
-                .interact_pointer_pos()
-                .or_else(|| ui.ctx().pointer_hover_pos());
-            // 已在绘制且按键仍按下时继续（允许拖出图像边界，坐标会被钳制）
-            if (down || (self.dw_stroke.is_some() && primary_down)) && pos.is_some() {
-                let (x, y) = norm(pos.unwrap());
-                match self.dw_stroke.as_mut() {
-                    Some(s) => s.push(x, y),
-                    None => {
-                        let mut s = Stroke::new(erase, radius);
-                        s.push(x, y);
-                        self.dw_stroke = Some(s);
-                    }
-                }
-            } else if let Some(s) = self.dw_stroke.take() {
-                if !s.is_empty() {
-                    self.dw_strokes.push(s);
-                }
-            }
-        }
-
-        // ---- 蒙版叠加 ----
-        self.refresh_dw_mask(&ctx);
-        if let Some(mtex) = self.dw_mask_tex.clone() {
-            ui.painter().image(
-                mtex.id(),
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        }
-
-        // ---- 框选 ----
-        if self.dw_tool == 0 {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if resp.drag_started() {
-                    self.dw_drag = Some(norm(pos));
-                }
-            }
-        }
-        let mut boxes = Vec::new();
-        for r in &self.dw_rects {
-            boxes.push(egui::Rect::from_min_size(
-                egui::pos2(rect.left() + r.x * rect.width(), rect.top() + r.y * rect.height()),
-                egui::vec2(r.w * rect.width(), r.h * rect.height()),
-            ));
-        }
-        if self.dw_tool == 0 {
-            if let (Some(start), Some(pos)) = (self.dw_drag, resp.interact_pointer_pos()) {
-                let cur = norm(pos);
-                let nr = NormRect::from_drag(start.0, start.1, cur.0, cur.1);
-                boxes.push(egui::Rect::from_min_size(
-                    egui::pos2(rect.left() + nr.x * rect.width(), rect.top() + nr.y * rect.height()),
-                    egui::vec2(nr.w * rect.width(), nr.h * rect.height()),
-                ));
-                if resp.drag_stopped() {
-                    if nr.w > 0.005 && nr.h > 0.005 {
-                        self.dw_rects.push(nr);
-                    }
-                    self.dw_drag = None;
-                }
-            } else if resp.drag_stopped() {
-                self.dw_drag = None;
-            }
-        } else if self.dw_drag.is_some() {
-            self.dw_drag = None;
-        }
-        for r in boxes {
-            ui.painter().rect_filled(r, 0.0, egui::Color32::from_rgba_unmultiplied(37, 99, 235, 70));
-            ui.painter().rect_stroke(
-                r,
-                0.0,
-                egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(37, 99, 235)),
-                egui::StrokeKind::Inside,
-            );
-        }
-
-        // 笔刷光标
-        if self.dw_tool != 0 {
-            if let Some(pos) = resp.hover_pos().filter(|p| rect.contains(*p)) {
-                let rpx = self.dw_brush as f32 / 200.0 * rect.width().min(rect.height());
-                ui.painter().circle_stroke(
-                    pos,
-                    rpx,
-                    egui::Stroke::new(1.2_f32, egui::Color32::WHITE),
-                );
-                ui.painter().circle_stroke(
-                    pos,
-                    rpx + 1.0,
-                    egui::Stroke::new(1.0_f32, egui::Color32::from_black_alpha(120)),
-                );
-            }
-        }
-
-        super::hint(ui, p, &format!(
-            "{} 处框选 · {} 笔涂抹 · {}",
-            self.dw_rects.len(),
-            self.dw_strokes.len(),
-            self.dw_preview_path
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default()
-        ));
-    }
-
-    /// 按当前笔画重建蒙版贴图（涂抹中每帧更新，静止时不重算）。
-    fn refresh_dw_mask(&mut self, ctx: &egui::Context) {
-        let key = (
-            self.dw_strokes.len(),
-            self.dw_stroke.as_ref().map(|s| s.points.len()).unwrap_or(0),
-        );
-        if self.dw_mask_key == key && (self.dw_mask_tex.is_some() || key == (0, 0)) {
-            return;
-        }
-        self.dw_mask_key = key;
-        let Some((w, h)) = self.dw_preview.as_ref().map(|i| i.dimensions()) else {
-            return;
-        };
-        let mut strokes = self.dw_strokes.clone();
-        if let Some(cur) = &self.dw_stroke {
-            strokes.push(cur.clone());
-        }
-        if strokes.is_empty() {
-            self.dw_mask_tex = None;
-            return;
-        }
-        let mask = haoyue_core::dewatermark::rasterize_mask(w, h, &strokes);
-        // 直接生成半透明蓝色叠加图（egui 用预乘 alpha，直接绘制即可）
-        let mut pixels = Vec::with_capacity((w * h) as usize);
-        for m in mask {
-            let a = (m as f32 * 0.47) as u8;
-            pixels.push(egui::Color32::from_rgba_unmultiplied(37, 99, 235, a));
-        }
-        let img = egui::ColorImage {
-            size: [w as usize, h as usize],
-            pixels,
-            source_size: egui::vec2(w as f32, h as f32),
-        };
-        match &mut self.dw_mask_tex {
-            Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
-            None => {
-                self.dw_mask_tex = Some(ctx.load_texture("dw-mask", img, egui::TextureOptions::LINEAR));
-            }
         }
     }
 }
@@ -1756,7 +1230,11 @@ fn compose_print_page(
         _ => img.clone(),
     };
     let (rw, rh) = rotated.dimensions();
-    let mut page = RgbaImage::from_pixel(page_w.max(1), page_h.max(1), image::Rgba([255, 255, 255, 255]));
+    let mut page = RgbaImage::from_pixel(
+        page_w.max(1),
+        page_h.max(1),
+        image::Rgba([255, 255, 255, 255]),
+    );
     if rw == 0 || rh == 0 {
         return page;
     }
@@ -1768,8 +1246,12 @@ fn compose_print_page(
     let avail_w = (page_w as f32 - 2.0 * margin_px).max(1.0);
     let avail_h = (page_h as f32 - 2.0 * margin_px).max(1.0);
     let scale = (avail_w / rw as f32).min(avail_h / rh as f32);
-    let tw = ((rw as f32 * scale).round() as u32).max(1).min(page_w.max(1));
-    let th = ((rh as f32 * scale).round() as u32).max(1).min(page_h.max(1));
+    let tw = ((rw as f32 * scale).round() as u32)
+        .max(1)
+        .min(page_w.max(1));
+    let th = ((rh as f32 * scale).round() as u32)
+        .max(1)
+        .min(page_h.max(1));
     let resized = imageops::resize(&rotated, tw, th, imageops::FilterType::Lanczos3);
     let x = ((page_w as i64 - tw as i64) / 2).max(0);
     let y = ((page_h as i64 - th as i64) / 2).max(0);

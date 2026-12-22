@@ -5,8 +5,9 @@
 //! `{code, data:[{text, score, box}]}`，`code=100` 成功、`101` 无文字。
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 /// 一行识别结果（坐标与置信度保留给后续版面还原用）。
 #[allow(dead_code)]
@@ -29,14 +30,14 @@ pub struct Ocr {
 const DET: &str = "ch_PP-OCRv3_det_infer.onnx";
 const CLS: &str = "ch_ppocr_mobile_v2.0_cls_infer.onnx";
 
-/// 按需下载的引擎精简包版本（与 Electron 版共用同一 Release 资产）。
+/// 按需下载的引擎精简包版本（Release 资产 `haoyue-ocr-engine-2.1.5.zip`）。
 pub const ENGINE_VERSION: &str = "2.1.5";
 const ENGINE_ASSET: &str = "haoyue-ocr-engine-2.1.5.zip";
 const ENGINE_RELEASE_TAG: &str = "ocr-engine-2.1.5";
 const DEFAULT_ENGINE_URL: &str = "https://github.com/Laogaodhck/haoyuebox/releases/download/ocr-engine-2.1.5/haoyue-ocr-engine-2.1.5.zip";
 /// GitHub 直连不可达时的镜像回退（只加前缀，不改包内容）。
 const ENGINE_MIRRORS: &[&str] = &["https://gh-proxy.com/", "https://ghproxy.net/"];
-/// 精简包必须包含的文件（与 Electron 版 ocr-engine.js 对齐）。
+/// 精简包必须包含的文件。
 const NEEDED_FILES: &[&str] = &[
     "RapidOCR-json.exe",
     "LICENSE",
@@ -86,70 +87,342 @@ pub fn downloaded_available() -> bool {
     engine_files_ok(&downloaded_engine_dir())
 }
 
-/// 下载并安装 OCR 引擎到用户数据目录（约 40 MB，离线可用）。
-///
-/// 用系统自带 curl.exe 下载（按 GitHub → 镜像依次尝试），再用随包 7z 解压。
-pub fn install_engine() -> Result<(), String> {
-    let root = engine_root();
+/// 引擎安装进度（原子计数，供界面轮询显示）。
+#[derive(Clone, Default)]
+pub struct InstallProgress {
+    /// 已下载字节数
+    pub bytes: std::sync::Arc<AtomicU64>,
+    /// 远端总字节数（未知为 0）
+    pub total: std::sync::Arc<AtomicU64>,
+    /// 阶段：1 下载 / 2 校验 / 3 解压 / 4 替换安装
+    pub stage: std::sync::Arc<AtomicU8>,
+    /// 取消请求
+    pub cancel: std::sync::Arc<AtomicBool>,
+}
+
+impl InstallProgress {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    pub fn set_stage(&self, s: u8) {
+        self.stage.store(s, Ordering::Relaxed);
+    }
+}
+
+/// 带进度/取消的在线安装（GitHub → 镜像依次尝试；校验完整性后原子替换）。
+pub fn install_engine_tracked(prog: Option<&InstallProgress>) -> Result<(), String> {
     let dir = downloaded_engine_dir();
     if engine_files_ok(&dir) {
         return Ok(());
     }
+    if prog.map(|p| p.is_cancelled()).unwrap_or(false) {
+        return Err("已取消安装".to_owned());
+    }
+    let root = engine_root();
     std::fs::create_dir_all(&root).map_err(|e| format!("创建引擎目录失败：{e}"))?;
     let exe7z =
         crate::assets::seven_zip().ok_or_else(|| "未找到 7z.exe，请重新安装程序".to_owned())?;
     let zip = std::env::temp_dir().join(format!("haoyue-ocr-engine-{}.zip", std::process::id()));
-    let mut last_err = String::new();
-    let mut ok = false;
-    for url in engine_urls() {
-        let _ = std::fs::remove_file(&zip);
-        let status = Command::new("curl.exe")
-            .args(["-sL", "--max-time", "600", "-o"])
-            .arg(&zip)
-            .arg(&url)
-            .stdin(Stdio::null())
-            .status();
-        match status {
-            Ok(st)
-                if st.success()
-                    && std::fs::metadata(&zip)
-                        .map(|m| m.len() > 100_000)
-                        .unwrap_or(false) =>
-            {
-                ok = true;
-                break;
-            }
-            Ok(st) => last_err = format!("{url}（退出码 {}）", st.code().unwrap_or(-1)),
-            Err(e) => last_err = format!("无法启动 curl.exe：{e}"),
-        }
+    let result = download_engine(&zip, prog).and_then(|_| install_from_zip(&zip, &exe7z, prog));
+    let _ = std::fs::remove_file(&zip);
+    result
+}
+
+/// 从本地 zip 安装 OCR 引擎（校验压缩包完整性后解压并原子替换）。
+pub fn install_engine_from_zip(
+    zip: &std::path::Path,
+    prog: Option<&InstallProgress>,
+) -> Result<(), String> {
+    let dir = downloaded_engine_dir();
+    if engine_files_ok(&dir) {
+        return Ok(());
     }
-    if !ok {
-        let _ = std::fs::remove_file(&zip);
-        return Err(format!("下载 OCR 引擎失败：{last_err}"));
+    if prog.map(|p| p.is_cancelled()).unwrap_or(false) {
+        return Err("已取消安装".to_owned());
     }
-    let mut cmd = Command::new(&exe7z);
-    cmd.args(["x", "-y", &format!("-o{}", root.display())])
-        .arg(&zip)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+    let root = engine_root();
+    std::fs::create_dir_all(&root).map_err(|e| format!("创建引擎目录失败：{e}"))?;
+    let exe7z =
+        crate::assets::seven_zip().ok_or_else(|| "未找到 7z.exe，请重新安装程序".to_owned())?;
+    install_from_zip(zip, &exe7z, prog)
+}
+
+fn no_window(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = cmd
+    cmd
+}
+
+/// 用 curl.exe 读取远端文件大小（HEAD 重定向跟随；失败返回 None）。
+fn remote_size(url: &str) -> Option<u64> {
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(["-sIL", "--connect-timeout", "10", "--max-time", "20", url])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    let out = no_window(&mut cmd).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut size = None;
+    for line in text.lines() {
+        let low = line.trim().to_ascii_lowercase();
+        if let Some(v) = low.strip_prefix("content-length:") {
+            if let Ok(n) = v.trim().parse::<u64>() {
+                size = Some(n);
+            }
+        }
+    }
+    size
+}
+
+fn timestamp_millis() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// 依次尝试 GitHub 与镜像下载引擎压缩包，实时更新进度并支持取消。
+fn download_engine(zip: &Path, prog: Option<&InstallProgress>) -> Result<(), String> {
+    if let Some(p) = prog {
+        p.set_stage(1);
+        p.bytes.store(0, Ordering::Relaxed);
+        p.total.store(0, Ordering::Relaxed);
+    }
+    let mut last_err = String::new();
+    for url in engine_urls() {
+        if prog.map(|p| p.is_cancelled()).unwrap_or(false) {
+            return Err("已取消安装".to_owned());
+        }
+        let _ = std::fs::remove_file(zip);
+        if let Some(p) = prog {
+            p.bytes.store(0, Ordering::Relaxed);
+            p.total
+                .store(remote_size(&url).unwrap_or(0), Ordering::Relaxed);
+        }
+        let mut cmd = Command::new("curl.exe");
+        cmd.args([
+            "-fL",
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            "900",
+            "--retry",
+            "2",
+            "-o",
+        ])
+        .arg(zip)
+        .arg(&url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        let mut child = match no_window(&mut cmd).spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                last_err = format!("无法启动 curl.exe：{e}");
+                continue;
+            }
+        };
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) => {
+                    if let Some(p) = prog {
+                        let got = std::fs::metadata(zip).map(|m| m.len()).unwrap_or(0);
+                        p.bytes.store(got, Ordering::Relaxed);
+                        if p.is_cancelled() {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            let _ = std::fs::remove_file(zip);
+                            return Err("已取消安装".to_owned());
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+                Err(_) => break None,
+            }
+        };
+        let size_ok = std::fs::metadata(zip)
+            .map(|m| m.len() > 100_000)
+            .unwrap_or(false);
+        match status {
+            Some(st) if st.success() && size_ok => {
+                if let Some(p) = prog {
+                    let got = std::fs::metadata(zip).map(|m| m.len()).unwrap_or(0);
+                    p.bytes.store(got, Ordering::Relaxed);
+                    if p.total.load(Ordering::Relaxed) == 0 {
+                        p.total.store(got, Ordering::Relaxed);
+                    }
+                }
+                return Ok(());
+            }
+            Some(st) => last_err = format!("{url}（退出码 {}）", st.code().unwrap_or(-1)),
+            None => last_err = format!("{url}（进程状态异常）"),
+        }
+    }
+    Err(format!("下载 OCR 引擎失败：{last_err}"))
+}
+
+/// 从 certutil 输出中提取 SHA256（64 位十六进制）。
+fn parse_certutil_hash(out: &str) -> Option<String> {
+    for line in out.lines() {
+        let hex: String = line.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+        if hex.len() == 64 {
+            return Some(hex.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let output = Command::new("certutil.exe")
+        .args(["-hashfile"])
+        .arg(path)
+        .arg("SHA256")
         .output()
-        .map_err(|e| format!("解压 OCR 引擎失败：{e}"))?;
-    let _ = std::fs::remove_file(&zip);
+        .map_err(|e| format!("无法计算 SHA256：{e}"))?;
+    if !output.status.success() {
+        return Err("无法计算 SHA256（certutil 执行失败）".to_owned());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_certutil_hash(&text).ok_or_else(|| "无法解析 SHA256 结果".to_owned())
+}
+
+/// 可选 SHA256 校验：期望值来自环境变量 `HAOYUE_OCR_ENGINE_SHA256` 或 zip 同名的 `.sha256` 文件。
+fn verify_optional_sha256(zip: &Path) -> Result<(), String> {
+    let valid = |s: &str| {
+        let s = s.trim().to_ascii_lowercase();
+        s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+    };
+    let env_hash = std::env::var("HAOYUE_OCR_ENGINE_SHA256")
+        .ok()
+        .filter(|s| valid(s));
+    let sidecar = zip.with_extension("zip.sha256");
+    let sidecar_hash = std::fs::read_to_string(&sidecar).ok().and_then(|t| {
+        t.split_whitespace()
+            .next()
+            .filter(|s| valid(s))
+            .map(|s| s.to_ascii_lowercase())
+    });
+    let expected = env_hash
+        .map(|s| s.trim().to_ascii_lowercase())
+        .or(sidecar_hash);
+    let actual = sha256_file(zip)?;
+    match expected {
+        Some(exp) if exp != actual => Err(format!(
+            "OCR 引擎压缩包校验和不匹配（期望 {exp}，实际 {actual}）"
+        )),
+        Some(_) => {
+            crate::diag::log("ocr", "OCR 引擎压缩包 SHA256 校验通过");
+            Ok(())
+        }
+        None => {
+            crate::diag::log(
+                "ocr",
+                &format!("OCR 引擎压缩包 SHA256 = {actual}（未配置期望值，跳过比对）"),
+            );
+            Ok(())
+        }
+    }
+}
+
+fn install_from_zip(
+    zip: &Path,
+    exe7z: &Path,
+    prog: Option<&InstallProgress>,
+) -> Result<(), String> {
+    if !zip.is_file() {
+        return Err("OCR 引擎压缩包不存在".to_owned());
+    }
+    if let Some(p) = prog {
+        p.set_stage(2);
+    }
+    // 1) 压缩包完整性测试（7z t）
+    let mut test = Command::new(exe7z);
+    test.arg("t")
+        .args(["-y", "-bb0"])
+        .arg(zip)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = no_window(&mut test)
+        .output()
+        .map_err(|e| format!("无法校验 OCR 引擎压缩包：{e}"))?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(format!("OCR 引擎压缩包已损坏：{err}"));
+    }
+    // 2) 可选 SHA256 校验
+    verify_optional_sha256(zip)?;
+    if prog.map(|p| p.is_cancelled()).unwrap_or(false) {
+        return Err("已取消安装".to_owned());
+    }
+    if let Some(p) = prog {
+        p.set_stage(3);
+    }
+    // 3) 解压到临时目录
+    let root = engine_root();
+    let tmp = root.join(format!(
+        ".install-{}-{}",
+        std::process::id(),
+        timestamp_millis()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("创建临时目录失败：{e}"))?;
+    let mut x = Command::new(exe7z);
+    x.args(["x", "-y", "-bb0", &format!("-o{}", tmp.display())])
+        .arg(zip)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let cleanup = |tmp: &Path| {
+        let _ = std::fs::remove_dir_all(tmp);
+    };
+    let out = match no_window(&mut x).output() {
+        Ok(o) => o,
+        Err(e) => {
+            cleanup(&tmp);
+            return Err(format!("解压 OCR 引擎失败：{e}"));
+        }
+    };
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        cleanup(&tmp);
         return Err(format!("解压 OCR 引擎失败：{err}"));
     }
-    if !engine_files_ok(&dir) {
+    let new_dir = tmp.join("umi-ocr");
+    if !engine_files_ok(&new_dir) {
+        cleanup(&tmp);
         return Err("OCR 引擎文件不完整（缺少模型文件）".to_owned());
     }
+    if let Some(p) = prog {
+        p.set_stage(4);
+    }
+    // 4) 原子替换旧引擎目录（失败时恢复备份）
+    let target = downloaded_engine_dir();
+    let backup = root.join(format!(".umi-ocr.old-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&backup);
+    if target.exists() {
+        if let Err(e) = std::fs::rename(&target, &backup) {
+            cleanup(&tmp);
+            return Err(format!("替换旧 OCR 引擎失败：{e}"));
+        }
+    }
+    if let Err(e) = std::fs::rename(&new_dir, &target) {
+        if backup.exists() {
+            let _ = std::fs::rename(&backup, &target);
+        }
+        cleanup(&tmp);
+        return Err(format!("安装 OCR 引擎失败：{e}"));
+    }
+    let _ = std::fs::remove_dir_all(&backup);
+    cleanup(&tmp);
     let marker = serde_json::json!({
         "version": ENGINE_VERSION,
         "asset": ENGINE_ASSET,
@@ -218,9 +491,7 @@ impl Ocr {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("启动 OCR 引擎失败：{e}"))?;
+        let mut child = cmd.spawn().map_err(|e| format!("启动 OCR 引擎失败：{e}"))?;
         let stdin = child.stdin.take().ok_or("OCR 引擎管道建立失败")?;
         let stdout = child.stdout.take().ok_or("OCR 引擎管道建立失败")?;
         let mut reader = BufReader::new(stdout);
@@ -470,6 +741,24 @@ mod tests {
         assert!(plain.lines().count() == 4);
     }
 
+    #[test]
+    fn certutil输出解析出sha256() {
+        let hash = "ab".repeat(32);
+        let out = format!("SHA256 的 x.zip 哈希:\n{hash}\nCertUtil: -hashfile 命令成功完成。\n");
+        assert_eq!(parse_certutil_hash(&out).as_deref(), Some(hash.as_str()));
+        assert!(parse_certutil_hash("SHA1 的 x.exe 哈希:\n0123\n完成").is_none());
+    }
+
+    #[test]
+    fn 安装进度可取消且阶段可写() {
+        let p = InstallProgress::default();
+        assert!(!p.is_cancelled());
+        p.set_stage(3);
+        assert_eq!(p.stage.load(Ordering::Relaxed), 3);
+        p.cancel.store(true, Ordering::Relaxed);
+        assert!(p.is_cancelled());
+    }
+
     /// 端到端：自绘中文 → 编码 PNG → 引擎识别。
     /// 需要本机已安装 OCR 引擎：`cargo test -p haoyue-app -- --ignored --nocapture`
     #[test]
@@ -493,6 +782,9 @@ mod tests {
         let lines = engine.recognize(&buf.into_inner()).expect("识别失败");
         let text: String = lines.iter().map(|l| l.text.as_str()).collect();
         println!("识别结果：{text:?}");
-        assert!(text.contains("浩玥") || text.contains("工具箱"), "识别结果异常：{text}");
+        assert!(
+            text.contains("浩玥") || text.contains("工具箱"),
+            "识别结果异常：{text}"
+        );
     }
 }

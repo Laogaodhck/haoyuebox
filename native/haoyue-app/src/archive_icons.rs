@@ -1,6 +1,6 @@
 //! 压缩包图标关联：用户级（HKCU）把 .7z/.zip 的图标指向随包分发的 archive.ico。
 //!
-//! 与原 Electron 版同一策略：只写 `HKCU\Software\Classes`，不需要管理员；
+//! 图标关联策略：只写 `HKCU\Software\Classes`，不需要管理员；
 //! 系统已有该扩展名关联（HKCR 默认值或用户选择过打开方式）时绝不覆盖；
 //! 接管前备份原默认值，随时可精确还原；不注册打开方式，双击行为不变。
 
@@ -11,7 +11,7 @@ use std::process::Command;
 const ALLOWED: &[&str] = &["7z", "zip"];
 /// 我们创建的 ProgID 前缀。
 const PROGID: &str = "ZunhongArchive";
-/// 备份值名（与 Electron 版一致）。
+/// 备份值名。
 const BACKUP_VALUE: &str = "ZunhongBackup";
 
 /// 单个扩展名的状态。
@@ -71,7 +71,14 @@ pub fn apply() -> Result<String, String> {
         match probe(ext) {
             IconState::Ours => {
                 // 已接管：只刷新图标值（图标文件可能换了版本）
-                reg(&["add", &format!("{}\\DefaultIcon", progid_key(ext)), "/ve", "/d", &icon_value, "/f"])?;
+                reg(&[
+                    "add",
+                    &format!("{}\\DefaultIcon", progid_key(ext)),
+                    "/ve",
+                    "/d",
+                    &icon_value,
+                    "/f",
+                ])?;
             }
             IconState::Available => {
                 let original = reg(&["query", &format!("HKCU\\Software\\Classes\\.{ext}"), "/ve"])
@@ -87,9 +94,31 @@ pub fn apply() -> Result<String, String> {
                     _ => "ZIP 压缩包（浩玥工具箱）",
                 };
                 reg(&["add", &progid_key(ext), "/ve", "/d", name, "/f"])?;
-                reg(&["add", &format!("{}\\DefaultIcon", progid_key(ext)), "/ve", "/d", &icon_value, "/f"])?;
-                reg(&["add", &progid_key(ext), "/v", BACKUP_VALUE, "/d", &backup, "/f"])?;
-                reg(&["add", &format!("HKCU\\Software\\Classes\\.{ext}"), "/ve", "/d", &format!("{PROGID}.{ext}"), "/f"])?;
+                reg(&[
+                    "add",
+                    &format!("{}\\DefaultIcon", progid_key(ext)),
+                    "/ve",
+                    "/d",
+                    &icon_value,
+                    "/f",
+                ])?;
+                reg(&[
+                    "add",
+                    &progid_key(ext),
+                    "/v",
+                    BACKUP_VALUE,
+                    "/d",
+                    &backup,
+                    "/f",
+                ])?;
+                reg(&[
+                    "add",
+                    &format!("HKCU\\Software\\Classes\\.{ext}"),
+                    "/ve",
+                    "/d",
+                    &format!("{PROGID}.{ext}"),
+                    "/f",
+                ])?;
             }
             other => skipped.push(format!(".{ext}（{}）", other.label())),
         }

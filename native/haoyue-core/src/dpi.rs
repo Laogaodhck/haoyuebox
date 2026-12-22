@@ -1,4 +1,4 @@
-//! 导出图片的物理分辨率（DPI）注入（对应 `js/dpi.js`）。
+//! 导出图片的物理分辨率（DPI）注入。
 //!
 //! - PNG：插入/替换 `pHYs` 块（像素/米），保证输出仅含一个 `pHYs`。
 //! - JPEG：修补/插入 JFIF `APP0` 的密度字段（单位：英寸）。
@@ -97,11 +97,7 @@ pub fn set_jpeg_dpi(src: &[u8], dpi: u32) -> Vec<u8> {
     let (vh, vl) = ((v >> 8) as u8, (v & 0xFF) as u8);
 
     // 已有紧邻 SOI 的 JFIF APP0：原地修补密度
-    if src.len() >= 18
-        && src[2] == 0xFF
-        && src[3] == 0xE0
-        && &src[6..11] == b"JFIF\0"
-    {
+    if src.len() >= 18 && src[2] == 0xFF && src[3] == 0xE0 && &src[6..11] == b"JFIF\0" {
         let mut out = src.to_vec();
         out[13] = 1; // 单位：英寸
         out[14] = vh;
@@ -191,10 +187,7 @@ mod tests {
         let src = png_bytes();
         let out = set_png_dpi(&src, 300);
         assert_eq!(png_dpi(&out), Some(300));
-        let count = out
-            .windows(4)
-            .filter(|w| w == b"pHYs")
-            .count();
+        let count = out.windows(4).filter(|w| w == b"pHYs").count();
         assert_eq!(count, 1);
         // 图像仍可解码且尺寸不变
         let img = image::load_from_memory(&out).unwrap();

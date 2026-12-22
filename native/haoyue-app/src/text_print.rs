@@ -29,13 +29,20 @@ pub fn read_text_file(path: &std::path::Path) -> Result<String, String> {
 pub(crate) fn decode_gbk(bytes: &[u8]) -> String {
     use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP, MB_ERR_INVALID_CHARS};
     unsafe {
-        let len = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, bytes.as_ptr(), bytes.len() as i32, std::ptr::null_mut(), 0);
+        let len = MultiByteToWideChar(
+            CP_ACP,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            std::ptr::null_mut(),
+            0,
+        );
         if len <= 0 {
             return String::from_utf8_lossy(bytes).to_string();
         }
         let mut buf = vec![0u16; len as usize];
         let got = MultiByteToWideChar(
-            CP_ACP as u32,
+            CP_ACP,
             MB_ERR_INVALID_CHARS,
             bytes.as_ptr(),
             bytes.len() as i32,

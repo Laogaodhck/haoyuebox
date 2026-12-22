@@ -92,10 +92,7 @@ pub fn images_to_pdf_with(
         }
     };
 
-    objects.push((
-        1,
-        format!("<< /Type /Catalog /Pages 2 0 R >>").into_bytes(),
-    ));
+    objects.push((1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()));
     objects.push((
         2,
         format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids, n).into_bytes(),
@@ -147,11 +144,7 @@ pub fn images_to_pdf_with(
     }
 
     for (id, body) in objects {
-        push(
-            &mut out,
-            &mut offsets,
-            &format!("{} 0 obj\n", id),
-        );
+        push(&mut out, &mut offsets, &format!("{} 0 obj\n", id));
         out.extend_from_slice(&body);
         out.extend_from_slice(b"\nendobj\n");
     }
@@ -178,7 +171,9 @@ fn flatten(img: &RgbaImage) -> image::RgbImage {
     for (dst, src) in rgb.pixels_mut().zip(img.pixels()) {
         let a = src[3] as f32 / 255.0;
         for c in 0..3 {
-            dst[c] = (src[c] as f32 * a + 255.0 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+            dst[c] = (src[c] as f32 * a + 255.0 * (1.0 - a))
+                .round()
+                .clamp(0.0, 255.0) as u8;
         }
     }
     rgb
@@ -197,7 +192,8 @@ pub fn merge_pdfs(paths: &[PathBuf]) -> Result<Vec<u8>, String> {
     let mut next_id: u32 = 2;
 
     for path in paths {
-        let mut src = Document::load(path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
+        let mut src =
+            Document::load(path).map_err(|e| format!("读取 {} 失败：{e}", path.display()))?;
         src.renumber_objects_with(next_id);
         next_id = src.max_id + 1;
         let mut copied_pages = Vec::new();
@@ -244,10 +240,73 @@ pub fn merge_pdfs(paths: &[PathBuf]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// PDF 页数。
+/// 读取 PDF 页数。
 pub fn page_count(path: &Path) -> Result<u32, String> {
     let doc = lopdf::Document::load(path).map_err(|e| format!("读取 PDF 失败：{e}"))?;
     Ok(doc.get_pages().len() as u32)
+}
+
+/// 读取全部页面的显示尺寸（单位 pt，已计入 /Rotate 与继承的 MediaBox）。
+pub fn page_sizes_pt(path: &Path) -> Result<Vec<(f32, f32)>, String> {
+    let doc = lopdf::Document::load(path).map_err(|e| format!("读取 PDF 失败：{e}"))?;
+    let mut out = Vec::new();
+    for (_, page_id) in doc.get_pages() {
+        out.push(page_size_pt(&doc, page_id).unwrap_or((595.28, 841.89)));
+    }
+    Ok(out)
+}
+
+fn page_size_pt(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> Option<(f32, f32)> {
+    let mut cur = page_id;
+    let mut mb: Option<Vec<f32>> = None;
+    let mut rot: i64 = 0;
+    let mut have_rot = false;
+    for _ in 0..32 {
+        let dict = doc.get_dictionary(cur).ok()?;
+        if mb.is_none() {
+            if let Ok(obj) = dict.get(b"MediaBox") {
+                let resolved = doc.dereference(obj).map(|(_, o)| o).unwrap_or(obj);
+                if let Ok(arr) = resolved.as_array() {
+                    let v: Vec<f32> = arr
+                        .iter()
+                        .map(|o| match o {
+                            lopdf::Object::Integer(i) => *i as f32,
+                            lopdf::Object::Real(r) => *r,
+                            _ => 0.0,
+                        })
+                        .collect();
+                    if v.len() >= 4 {
+                        mb = Some(v);
+                    }
+                }
+            }
+        }
+        if !have_rot {
+            if let Ok(obj) = dict.get(b"Rotate") {
+                let resolved = doc.dereference(obj).map(|(_, o)| o).unwrap_or(obj);
+                if let Ok(r) = resolved.as_i64() {
+                    rot = r;
+                    have_rot = true;
+                }
+            }
+        }
+        match dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok()) {
+            Some(pid) => cur = pid,
+            None => break,
+        }
+    }
+    let mb = mb?;
+    let w = (mb[2] - mb[0]).abs();
+    let h = (mb[3] - mb[1]).abs();
+    if w < 1.0 || h < 1.0 {
+        return None;
+    }
+    let rot = rot.rem_euclid(360);
+    if rot == 90 || rot == 270 {
+        Some((h, w))
+    } else {
+        Some((w, h))
+    }
 }
 
 /// 解析页码范围表达式，如 `1-3,5,8-`。
@@ -312,7 +371,8 @@ pub fn extract_pages(path: &Path, pages: &[u32]) -> Result<Vec<u8>, String> {
     if kids.is_empty() {
         return Err("页码范围无效".to_owned());
     }
-    out.max_id = src.max_id + 8;    let count = kids.len() as i64;
+    out.max_id = src.max_id + 8;
+    let count = kids.len() as i64;
     out.objects.insert(
         pages_id,
         Object::Dictionary(dictionary! {
@@ -405,10 +465,7 @@ pub fn compress_pdf(path: &Path, quality: u8, max_edge: u32) -> Result<(Vec<u8>,
             std::io::Cursor::new(&mut jpeg),
             quality.clamp(30, 95),
         );
-        if enc
-            .encode_image(&rgb)
-            .is_err()
-        {
+        if enc.encode_image(&rgb).is_err() {
             continue;
         }
         let (w, h) = resized.dimensions();
@@ -427,6 +484,76 @@ pub fn compress_pdf(path: &Path, quality: u8, max_edge: u32) -> Result<(Vec<u8>,
     doc.save_to(&mut bytes)
         .map_err(|e| format!("写出 PDF 失败：{e}"))?;
     Ok((bytes, changed))
+}
+
+/// 按页码表达式提取指定页为新 PDF，表达式留空表示全部页。
+///
+/// 返回（新 PDF 字节, 实际提取页码）。
+pub fn extract_by_ranges(path: &Path, expr: &str) -> Result<(Vec<u8>, Vec<u32>), String> {
+    let total = page_count(path)?;
+    if total == 0 {
+        return Err("PDF 没有页面".to_owned());
+    }
+    let pages = if expr.trim().is_empty() {
+        (1..=total).collect::<Vec<u32>>()
+    } else {
+        parse_ranges(expr, total)
+    };
+    if pages.is_empty() {
+        return Err("页码范围无效".to_owned());
+    }
+    let bytes = extract_pages(path, &pages)?;
+    Ok((bytes, pages))
+}
+
+/// 提取 PDF 文本（解析内容流 Tj/TJ 与字体编码 / ToUnicode）。
+///
+/// `pages` 为 None 时提取全部页；单页失败跳过，全部失败才报错。
+pub fn extract_text(path: &Path, pages: Option<&[u32]>) -> Result<String, String> {
+    let doc = lopdf::Document::load(path).map_err(|e| format!("读取 PDF 失败：{e}"))?;
+    let total = doc.get_pages().len() as u32;
+    if total == 0 {
+        return Err("PDF 没有页面".to_owned());
+    }
+    let selected: Vec<u32> = match pages {
+        Some(list) if !list.is_empty() => list
+            .iter()
+            .copied()
+            .filter(|p| *p >= 1 && *p <= total)
+            .collect(),
+        _ => (1..=total).collect(),
+    };
+    if selected.is_empty() {
+        return Err("页码范围无效".to_owned());
+    }
+    let mut out = String::new();
+    let mut first_err: Option<String> = None;
+    for page in &selected {
+        match doc.extract_text(&[*page]) {
+            Ok(chunk) => {
+                let trimmed = chunk.trim_end();
+                if !trimmed.is_empty() {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(trimmed);
+                    out.push('\n');
+                }
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("第 {page} 页提取失败：{e}"));
+                }
+            }
+        }
+    }
+    if out.trim().is_empty() {
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        return Ok(String::new());
+    }
+    Ok(out)
 }
 
 /// 把 PDF 内嵌图片流解成 RGBA：JPEG 直接解码，未压缩/Flate 的按 8 位 RGB/灰度拼装。
@@ -519,6 +646,55 @@ mod tests {
         let text = String::from_utf8_lossy(&out);
         assert!(text.contains("/DCTDecode"));
         assert!(!text.contains("/FlateDecode /Width"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 提取pdf文本与按页提取() {
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut doc = Document::with_version("1.4");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let content = b"BT /F1 12 Tf 72 720 Td (Hello PDF) Tj ET".to_vec();
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+            "Contents" => content_id,
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+            },
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let catalog = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog);
+        let mut pdf = Vec::new();
+        doc.save_to(&mut pdf).unwrap();
+        let dir = std::env::temp_dir().join(format!("haoyue-pdf-txt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("text.pdf");
+        std::fs::write(&empty, &pdf).unwrap();
+        let text = extract_text(&empty, None).unwrap();
+        assert!(text.contains("Hello PDF"), "got: {text:?}");
+        let (bytes, pages) = extract_by_ranges(&empty, "1").unwrap();
+        assert_eq!(pages, vec![1]);
+        assert!(bytes.starts_with(b"%PDF-"));
+        assert!(extract_by_ranges(&empty, "5").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -8,10 +8,19 @@ use std::time::{Duration, Instant};
 use crate::app::{Toast, ToastKind};
 use crate::printing;
 use crate::state::{data_dir, Settings, ThemeMode};
+use crate::sysutil::{InstalledApp, JunkStats, JunkTarget};
+use crate::task::{now_secs, Job};
 use crate::theme::{fs, radius, Palette};
 
-/// 顶部页签：功能菜单 + 三个子页。
-const SECTIONS: &[&str] = &["功能菜单", "网络检测", "打印机", "设置"];
+/// 顶部页签：功能菜单 + 子页。
+const SECTIONS: &[&str] = &[
+    "功能菜单",
+    "网络检测",
+    "打印机",
+    "设置",
+    "软件卸载",
+    "垃圾清理",
+];
 
 const UPDATE_API: &str = "https://api.github.com/repos/Laogaodhck/haoyuebox/releases/latest";
 const RELEASE_PAGE: &str = "https://github.com/Laogaodhck/haoyuebox/releases/latest";
@@ -45,14 +54,32 @@ enum UpdateState {
     Idle,
     Checking,
     Latest,
-    Available { tag: String, url: String, asset: Option<String> },
-    Downloading { tag: String },
-    Ready { tag: String, path: String },
+    Available {
+        tag: String,
+        url: String,
+        asset: Option<String>,
+    },
+    Downloading {
+        tag: String,
+    },
+    Ready {
+        tag: String,
+        path: String,
+    },
     Failed(String),
 }
 
 /// 检查更新结果：版本标签、发布页地址、安装包直链（无安装包时为 None）。
 type UpdateInfo = (String, String, Option<String>);
+
+/// 垃圾扫描/清理任务完成结果。
+enum JunkOutcome {
+    Scanned(Vec<JunkStats>),
+    Cleaned {
+        freed: Vec<JunkStats>,
+        skipped: usize,
+    },
+}
 
 pub struct SystemView {
     /// 左参数栏宽度（可拖拽，0 表示未初始化）
@@ -73,6 +100,22 @@ pub struct SystemView {
     download_rx: Option<Receiver<Result<(String, String), String>>>,
     log_note: String,
     reset_confirm: bool,
+    // 软件卸载
+    apps: Vec<InstalledApp>,
+    app_query: String,
+    app_target: Option<InstalledApp>,
+    uninstall_confirm: bool,
+    uninstall_note: String,
+    // 垃圾清理
+    junk_targets: Vec<JunkTarget>,
+    junk_selected: Vec<bool>,
+    junk_stats: Vec<JunkStats>,
+    junk_scanned: bool,
+    junk_min_hours: u32,
+    junk_job: Option<Job<JunkOutcome>>,
+    junk_confirm: bool,
+    junk_note: String,
+    junk_result: String,
 }
 
 impl Default for SystemView {
@@ -92,6 +135,20 @@ impl Default for SystemView {
             download_rx: None,
             log_note: String::new(),
             reset_confirm: false,
+            apps: Vec::new(),
+            app_query: String::new(),
+            app_target: None,
+            uninstall_confirm: false,
+            uninstall_note: String::new(),
+            junk_targets: Vec::new(),
+            junk_selected: Vec::new(),
+            junk_stats: Vec::new(),
+            junk_scanned: false,
+            junk_min_hours: 24,
+            junk_job: None,
+            junk_confirm: false,
+            junk_note: String::new(),
+            junk_result: String::new(),
         }
     }
 }
@@ -107,133 +164,245 @@ impl SystemView {
     ) -> Option<ThemeMode> {
         let mut theme_change = None;
         super::panel(ui, p, |ui| {
-            super::page_header(ui, p, "系统工具", "网络检测 · 打印机 · 设置与更新");
+            super::page_header(
+                ui,
+                p,
+                "系统工具",
+                "网络检测 · 打印机 · 软件卸载 · 垃圾清理 · 设置与更新",
+            );
             let mut cur = self.sub;
             super::subnav(ui, p, SECTIONS, &mut cur);
             if cur != self.sub {
                 self.sub = cur;
-                match cur {
-                    1 => self.refresh_net(),
-                    2 => {
-                        self.printers = printing::printers();
-                        if self.test_printer.is_empty() {
-                            self.test_printer = printing::default_printer();
-                        }
-                    }
-                    _ => {}
-                }
+                self.init_sub(cur);
             }
             super::divider(ui, p);
             match self.sub {
                 0 => self.ui_menu(ui, p, toast, ctx),
                 1 => self.ui_net(ui, p, ctx),
                 2 => self.ui_printer(ui, p, toast, ctx),
-                _ => theme_change = self.ui_settings(ui, p, toast, ctx, settings),
+                3 => theme_change = self.ui_settings(ui, p, toast, ctx, settings),
+                4 => self.ui_uninstall(ui, p, toast, ctx),
+                _ => self.ui_junk(ui, p, toast, ctx),
             }
         });
         theme_change
     }
 
-    fn ui_menu(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn init_sub(&mut self, sub: usize) {
+        match sub {
+            1 => self.refresh_net(),
+            2 => {
+                self.printers = printing::printers();
+                if self.test_printer.is_empty() {
+                    self.test_printer = printing::default_printer();
+                }
+            }
+            4 => self.refresh_apps(),
+            5 => self.enter_junk(),
+            _ => {}
+        }
+    }
+
+    fn refresh_apps(&mut self) {
+        self.apps = crate::sysutil::list_installed();
+        self.app_target = None;
+        self.uninstall_confirm = false;
+    }
+
+    fn enter_junk(&mut self) {
+        if self.junk_targets.is_empty() {
+            self.junk_targets = crate::sysutil::junk_targets();
+            self.junk_selected = vec![true; self.junk_targets.len()];
+            self.junk_stats = vec![JunkStats::default(); self.junk_targets.len()];
+        }
+        if !self.junk_scanned && self.junk_job.is_none() {
+            self.start_junk_scan();
+        }
+    }
+
+    fn start_junk_scan(&mut self) {
+        if self.junk_job.is_some() {
+            return;
+        }
+        let targets = self.junk_targets.clone();
+        let age = self.junk_min_hours as u64 * 3600;
+        let now = now_secs();
+        self.junk_job = Some(Job::spawn_ctx(
+            "扫描垃圾文件",
+            now,
+            targets.len(),
+            move |ctx| {
+                let stats = targets
+                    .iter()
+                    .map(|t| {
+                        ctx.inc();
+                        crate::sysutil::scan_junk(t, age)
+                    })
+                    .collect();
+                JunkOutcome::Scanned(stats)
+            },
+        ));
+        self.junk_note = "正在扫描临时文件…".to_owned();
+        self.junk_confirm = false;
+    }
+
+    fn start_junk_clean(&mut self) {
+        if self.junk_job.is_some() {
+            return;
+        }
+        let targets: Vec<JunkTarget> = self
+            .junk_targets
+            .iter()
+            .zip(self.junk_selected.iter())
+            .filter(|(_, sel)| **sel)
+            .map(|(t, _)| t.clone())
+            .collect();
+        if targets.is_empty() {
+            self.junk_note = "请先勾选要清理的分类".to_owned();
+            return;
+        }
+        let age = self.junk_min_hours as u64 * 3600;
+        let now = now_secs();
+        self.junk_job = Some(Job::spawn_ctx(
+            "清理垃圾文件",
+            now,
+            targets.len(),
+            move |ctx| {
+                let mut freed = Vec::with_capacity(targets.len());
+                let mut skipped = 0usize;
+                for t in &targets {
+                    ctx.inc();
+                    let (s, sk) = crate::sysutil::clean_junk(t, age);
+                    skipped += sk;
+                    freed.push(s);
+                }
+                JunkOutcome::Cleaned { freed, skipped }
+            },
+        ));
+        self.junk_note = "正在清理选中的垃圾文件…".to_owned();
+        self.junk_confirm = false;
+    }
+
+    fn ui_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        _toast: &mut Toast,
+        _ctx: &egui::Context,
+    ) {
         // 低高度窗口下菜单卡片可滚动，避免第 5 张卡片被窗口下缘裁掉
         egui::ScrollArea::vertical()
             .id_salt("sys-menu-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-        for (badge_char, title, desc, enabled, target) in [
-            (
-                "卸",
-                "软件卸载",
-                "列出本机已安装软件 · 一键安全卸载 · 残留清理（开发中）",
-                false,
-                None,
-            ),
-            (
-                "清",
-                "垃圾清理",
-                "系统临时文件与缓存 · 常用软件垃圾 · 一键清理（开发中）",
-                false,
-                None,
-            ),
-            ("网", "网络检测", "网卡与 IP 信息 · 连通性检测 · DNS 解析测试", true, Some(1usize)),
-            ("印", "打印机", "本机打印机列表 · 系统添加向导 · 打印测试页", true, Some(2)),
-            ("设", "设置", "主题外观 · 启动模块 · 数据与缓存 · 关于与版本", true, Some(3)),
-        ] {
-            let (rect, resp) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), 64.0),
-                egui::Sense::click(),
-            );
-            let hovered = resp.hovered() && enabled;
-            let painter = ui.painter();
-            painter.rect(
-                rect,
-                egui::CornerRadius::same(radius::LG),
-                if hovered { p.hover } else { p.card },
-                egui::Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
-                egui::StrokeKind::Inside,
-            );
-            let badge = egui::Rect::from_min_size(
-                rect.min + egui::vec2(14.0, 16.0),
-                egui::vec2(32.0, 32.0),
-            );
-            painter.rect_filled(
-                badge,
-                egui::CornerRadius::same(radius::SM),
-                if enabled { p.accent_soft } else { p.canvas },
-            );
-            painter.text(
-                badge.center(),
-                egui::Align2::CENTER_CENTER,
-                badge_char,
-                egui::FontId::proportional(fs::LABEL),
-                if enabled {
-                    p.accent
-                } else {
-                    p.text_dim.gamma_multiply(0.6)
-                },
-            );
-            painter.text(
-                egui::pos2(badge.right() + 12.0, rect.center().y - 9.0),
-                egui::Align2::LEFT_CENTER,
-                title,
-                egui::FontId::proportional(fs::LABEL),
-                if enabled { p.text } else { p.text_dim },
-            );
-            painter.text(
-                egui::pos2(badge.right() + 12.0, rect.center().y + 10.0),
-                egui::Align2::LEFT_CENTER,
-                desc,
-                egui::FontId::proportional(fs::SMALL),
-                p.text_dim,
-            );
-            painter.text(
-                egui::pos2(rect.right() - 16.0, rect.center().y),
-                egui::Align2::RIGHT_CENTER,
-                if enabled { "›" } else { "开发中" },
-                egui::FontId::proportional(if enabled { 16.0 } else { fs::SMALL }),
-                if enabled {
-                    if hovered { p.accent } else { p.text_dim }
-                } else {
-                    p.text_dim.gamma_multiply(0.8)
-                },
-            );
-            if resp.clicked() {
-                match target {
-                    Some(sub) => {
-                        self.sub = sub;
-                        if sub == 1 {
-                            self.refresh_net();
-                        }
-                        if sub == 2 {
-                            self.printers = printing::printers();
-                            self.test_printer = printing::default_printer();
+                for (badge_char, title, desc, enabled, target) in [
+                    (
+                        "卸",
+                        "软件卸载",
+                        "列出本机已安装软件 · 搜索筛选 · 一键启动卸载",
+                        true,
+                        Some(4usize),
+                    ),
+                    (
+                        "清",
+                        "垃圾清理",
+                        "临时文件 · 崩溃转储 · 错误报告 · 勾选清理",
+                        true,
+                        Some(5),
+                    ),
+                    (
+                        "网",
+                        "网络检测",
+                        "网卡与 IP 信息 · 连通性检测 · DNS 解析测试",
+                        true,
+                        Some(1usize),
+                    ),
+                    (
+                        "印",
+                        "打印机",
+                        "本机打印机列表 · 系统添加向导 · 打印测试页",
+                        true,
+                        Some(2),
+                    ),
+                    (
+                        "设",
+                        "设置",
+                        "主题外观 · 启动模块 · 数据与缓存 · 关于与版本",
+                        true,
+                        Some(3),
+                    ),
+                ] {
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 64.0),
+                        egui::Sense::click(),
+                    );
+                    let hovered = resp.hovered() && enabled;
+                    let painter = ui.painter();
+                    painter.rect(
+                        rect,
+                        egui::CornerRadius::same(radius::LG),
+                        if hovered { p.hover } else { p.card },
+                        egui::Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
+                        egui::StrokeKind::Inside,
+                    );
+                    let badge = egui::Rect::from_min_size(
+                        rect.min + egui::vec2(14.0, 16.0),
+                        egui::vec2(32.0, 32.0),
+                    );
+                    painter.rect_filled(
+                        badge,
+                        egui::CornerRadius::same(radius::SM),
+                        if enabled { p.accent_soft } else { p.canvas },
+                    );
+                    painter.text(
+                        badge.center(),
+                        egui::Align2::CENTER_CENTER,
+                        badge_char,
+                        egui::FontId::proportional(fs::LABEL),
+                        if enabled {
+                            p.accent
+                        } else {
+                            p.text_dim.gamma_multiply(0.6)
+                        },
+                    );
+                    painter.text(
+                        egui::pos2(badge.right() + 12.0, rect.center().y - 9.0),
+                        egui::Align2::LEFT_CENTER,
+                        title,
+                        egui::FontId::proportional(fs::LABEL),
+                        if enabled { p.text } else { p.text_dim },
+                    );
+                    painter.text(
+                        egui::pos2(badge.right() + 12.0, rect.center().y + 10.0),
+                        egui::Align2::LEFT_CENTER,
+                        desc,
+                        egui::FontId::proportional(fs::SMALL),
+                        p.text_dim,
+                    );
+                    painter.text(
+                        egui::pos2(rect.right() - 16.0, rect.center().y),
+                        egui::Align2::RIGHT_CENTER,
+                        if enabled { "›" } else { "开发中" },
+                        egui::FontId::proportional(if enabled { 16.0 } else { fs::SMALL }),
+                        if enabled {
+                            if hovered {
+                                p.accent
+                            } else {
+                                p.text_dim
+                            }
+                        } else {
+                            p.text_dim.gamma_multiply(0.8)
+                        },
+                    );
+                    if resp.clicked() {
+                        if let Some(sub) = target {
+                            self.sub = sub;
+                            self.init_sub(sub);
                         }
                     }
-                    None => toast.show(ctx, ToastKind::Info, "该功能仍在开发中"),
+                    ui.add_space(8.0);
                 }
-            }
-            ui.add_space(8.0);
-        }
             });
     }
 
@@ -320,7 +489,11 @@ impl SystemView {
                                 ui,
                                 p,
                                 &format!("{ok}/{} 可达", self.probes.len()),
-                                if ok == self.probes.len() { p.green } else { p.warn },
+                                if ok == self.probes.len() {
+                                    p.green
+                                } else {
+                                    p.warn
+                                },
                             );
                         }
                     });
@@ -330,51 +503,63 @@ impl SystemView {
                     return;
                 }
                 ui.add_space(4.0);
-                super::table(ui, p, &["节点", "目标", "延迟", "结果"], self.probes.len(), |ui, i| {
-                    let probe = &self.probes[i];
-                    super::cell(ui, p, &probe.name);
-                    super::cell_dim(ui, p, &probe.target);
-                    super::cell_dim(
-                        ui,
-                        p,
-                        if probe.ok {
-                            format!("{} ms", probe.ms)
-                        } else {
-                            "—".to_owned()
-                        },
-                    );
-                    super::chip(
-                        ui,
-                        p,
-                        if probe.ok { "连通" } else { "不通" },
-                        if probe.ok { p.green } else { p.danger },
-                    );
-                });
-                if !self.dns.is_empty() {
-                    ui.add_space(8.0);
-                    super::section_title(ui, p, "DNS 解析");
-                    super::table(ui, p, &["域名", "解析结果", "耗时"], self.dns.len(), |ui, i| {
-                        let dns = &self.dns[i];
-                        super::cell(ui, p, &dns.domain);
+                super::table(
+                    ui,
+                    p,
+                    &["节点", "目标", "延迟", "结果"],
+                    self.probes.len(),
+                    |ui, i| {
+                        let probe = &self.probes[i];
+                        super::cell(ui, p, &probe.name);
+                        super::cell_dim(ui, p, &probe.target);
                         super::cell_dim(
                             ui,
                             p,
-                            if dns.ok {
-                                dns.addr.clone()
-                            } else {
-                                "解析失败".to_owned()
-                            },
-                        );
-                        super::cell_dim(
-                            ui,
-                            p,
-                            if dns.ok {
-                                format!("{} ms", dns.ms)
+                            if probe.ok {
+                                format!("{} ms", probe.ms)
                             } else {
                                 "—".to_owned()
                             },
                         );
-                    });
+                        super::chip(
+                            ui,
+                            p,
+                            if probe.ok { "连通" } else { "不通" },
+                            if probe.ok { p.green } else { p.danger },
+                        );
+                    },
+                );
+                if !self.dns.is_empty() {
+                    ui.add_space(8.0);
+                    super::section_title(ui, p, "DNS 解析");
+                    super::table(
+                        ui,
+                        p,
+                        &["域名", "解析结果", "耗时"],
+                        self.dns.len(),
+                        |ui, i| {
+                            let dns = &self.dns[i];
+                            super::cell(ui, p, &dns.domain);
+                            super::cell_dim(
+                                ui,
+                                p,
+                                if dns.ok {
+                                    dns.addr.clone()
+                                } else {
+                                    "解析失败".to_owned()
+                                },
+                            );
+                            super::cell_dim(
+                                ui,
+                                p,
+                                if dns.ok {
+                                    format!("{} ms", dns.ms)
+                                } else {
+                                    "—".to_owned()
+                                },
+                            );
+                        },
+                    );
                 }
                 ui.add_space(10.0);
                 let ok_nodes = self.probes.iter().filter(|x| x.ok).count();
@@ -422,7 +607,13 @@ impl SystemView {
 
     // ---------- 打印机 ----------
 
-    fn ui_printer(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_printer(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         ui.horizontal_top(|ui| {
             super::pane(ui, p, self.pane_width, |ui| {
                 ui.horizontal(|ui| {
@@ -432,7 +623,11 @@ impl SystemView {
                             ui,
                             p,
                             &format!("{} 台", self.printers.len()),
-                            if self.printers.is_empty() { p.text_dim } else { p.green },
+                            if self.printers.is_empty() {
+                                p.text_dim
+                            } else {
+                                p.green
+                            },
                         );
                     });
                 });
@@ -451,12 +646,7 @@ impl SystemView {
                 });
                 super::divider(ui, p);
                 if self.printers.is_empty() {
-                    super::empty_state(
-                        ui,
-                        p,
-                        "未检测到打印机",
-                        "点击上方按钮打开系统添加向导",
-                    );
+                    super::empty_state(ui, p, "未检测到打印机", "点击上方按钮打开系统添加向导");
                 }
                 let default_name = if self.printers.is_empty() {
                     String::new()
@@ -507,13 +697,8 @@ impl SystemView {
                         });
                 });
                 ui.add_space(6.0);
-                if super::primary_button_enabled(
-                    ui,
-                    p,
-                    !self.test_printer.is_empty(),
-                    "打印测试页",
-                )
-                .clicked()
+                if super::primary_button_enabled(ui, p, !self.test_printer.is_empty(), "打印测试页")
+                    .clicked()
                 {
                     let page = test_page();
                     match printing::print_image(&page, &self.test_printer, 1) {
@@ -533,6 +718,351 @@ impl SystemView {
 
     // ---------- 设置 ----------
 
+    // ---------- 软件卸载 ----------
+
+    fn ui_uninstall(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
+        let query = self.app_query.trim().to_lowercase();
+        let rows: Vec<InstalledApp> = self
+            .apps
+            .iter()
+            .filter(|a| {
+                query.is_empty()
+                    || a.name.to_lowercase().contains(&query)
+                    || a.publisher.to_lowercase().contains(&query)
+            })
+            .cloned()
+            .collect();
+        let total = self.apps.len();
+        let mut picked: Option<InstalledApp> = None;
+        ui.horizontal_top(|ui| {
+            super::pane(ui, p, self.pane_width, |ui| {
+                ui.horizontal(|ui| {
+                    super::section_title(ui, p, "软件卸载");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if super::icon_button(ui, p, "重新扫描").clicked() {
+                            self.refresh_apps();
+                        }
+                    });
+                });
+                super::hint(
+                    ui,
+                    p,
+                    "读取注册表卸载项；卸载由软件自带程序执行，可能弹出 UAC",
+                );
+                super::form_row(ui, p, "搜索", |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.app_query)
+                            .hint_text("名称或发布者")
+                            .desired_width(150.0),
+                    );
+                });
+                super::hint(
+                    ui,
+                    p,
+                    &format!("已安装 {} 个软件，当前显示 {} 个", total, rows.len()),
+                );
+                super::divider(ui, p);
+                if let Some(app) = self.app_target.clone() {
+                    ui.label(
+                        egui::RichText::new(&app.name)
+                            .size(fs::LABEL)
+                            .strong()
+                            .color(p.text),
+                    );
+                    let ver = if app.version.is_empty() {
+                        "-"
+                    } else {
+                        &app.version
+                    };
+                    let pubr = if app.publisher.is_empty() {
+                        "-"
+                    } else {
+                        &app.publisher
+                    };
+                    super::hint(ui, p, &format!("版本：{ver}"));
+                    super::hint(ui, p, &format!("发布者：{pubr}"));
+                    super::hint(ui, p, &format!("占用：{}", app.size_text()));
+                    if !app.install_location.is_empty() {
+                        super::mono(ui, p, &app.install_location);
+                    }
+                    ui.add_space(6.0);
+                    if !self.uninstall_confirm {
+                        if super::danger_button(ui, p, "卸载此软件…").clicked() {
+                            self.uninstall_confirm = true;
+                        }
+                    } else {
+                        ui.label(
+                            egui::RichText::new("将调用该软件自带卸载程序，确认继续？")
+                                .size(fs::SMALL)
+                                .color(p.warn),
+                        );
+                        ui.horizontal(|ui| {
+                            if super::danger_button(ui, p, "确认卸载").clicked() {
+                                self.uninstall_confirm = false;
+                                match crate::sysutil::launch_uninstall(&app) {
+                                    Ok(()) => {
+                                        self.uninstall_note =
+                                            format!("已启动 {} 的卸载程序", app.name);
+                                        toast.show(ctx, ToastKind::Info, "已启动卸载程序");
+                                    }
+                                    Err(e) => {
+                                        self.uninstall_note = e.clone();
+                                        toast.show(ctx, ToastKind::Err, e);
+                                    }
+                                }
+                            }
+                            if super::icon_button(ui, p, "取消").clicked() {
+                                self.uninstall_confirm = false;
+                            }
+                        });
+                    }
+                    if !app.install_location.is_empty() {
+                        let path = std::path::PathBuf::from(&app.install_location);
+                        if path.is_dir() && super::icon_button(ui, p, "打开安装目录").clicked()
+                        {
+                            run_command("explorer.exe", &[&path.display().to_string()]);
+                        }
+                    }
+                    if !self.uninstall_note.is_empty() {
+                        super::hint(ui, p, &self.uninstall_note);
+                    }
+                } else {
+                    super::hint(ui, p, "在右侧列表点击「卸载」选择软件");
+                }
+            });
+            super::pane_handle(ui, p, &mut self.pane_width);
+            super::work(ui, p, |ui| {
+                super::section_title(ui, p, "已安装软件列表");
+                if rows.is_empty() {
+                    super::empty_state(ui, p, "没有匹配的软件", "点击「重新扫描」读取本机安装记录");
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(560.0)
+                        .show(ui, |ui| {
+                            super::table(
+                                ui,
+                                p,
+                                &["名称", "版本", "发布者", "占用", "操作"],
+                                rows.len(),
+                                |ui, i| {
+                                    let app = &rows[i];
+                                    super::cell(ui, p, super::elide(&app.name, 44));
+                                    let ver = if app.version.is_empty() {
+                                        "-"
+                                    } else {
+                                        &app.version
+                                    };
+                                    let pubr = if app.publisher.is_empty() {
+                                        "-"
+                                    } else {
+                                        &app.publisher
+                                    };
+                                    super::cell_dim(ui, p, ver);
+                                    super::cell_dim(ui, p, super::elide(pubr, 26));
+                                    super::cell_dim(ui, p, app.size_text());
+                                    if super::icon_button(ui, p, "卸载").clicked() {
+                                        picked = Some(app.clone());
+                                    }
+                                },
+                            );
+                        });
+                }
+            });
+        });
+        if let Some(app) = picked {
+            self.app_target = Some(app);
+            self.uninstall_confirm = false;
+            self.uninstall_note.clear();
+        }
+    }
+
+    // ---------- 垃圾清理 ----------
+
+    fn ui_junk(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+        let mut outcome: Option<JunkOutcome> = None;
+        if let Some(job) = self.junk_job.as_mut() {
+            if let Some(v) = job.poll() {
+                outcome = Some(v);
+            }
+        }
+        if let Some(v) = outcome {
+            self.junk_job = None;
+            match v {
+                JunkOutcome::Scanned(stats) => {
+                    self.junk_stats = stats;
+                    self.junk_scanned = true;
+                    let files: usize = self.junk_stats.iter().map(|s| s.files).sum();
+                    let bytes: u64 = self.junk_stats.iter().map(|s| s.bytes).sum();
+                    self.junk_note = format!(
+                        "扫描完成：{} 个文件，可释放 {}",
+                        files,
+                        JunkStats { files, bytes }.size_text()
+                    );
+                }
+                JunkOutcome::Cleaned { freed, skipped } => {
+                    let files: usize = freed.iter().map(|s| s.files).sum();
+                    let bytes: u64 = freed.iter().map(|s| s.bytes).sum();
+                    let size = JunkStats { files, bytes }.size_text();
+                    self.junk_result = if skipped > 0 {
+                        format!(
+                            "已清理 {} 个文件，释放 {}，跳过 {} 个占用中/无权限文件",
+                            files, size, skipped
+                        )
+                    } else {
+                        format!("已清理 {} 个文件，释放 {}", files, size)
+                    };
+                    toast.show(ctx, ToastKind::Ok, "垃圾清理完成");
+                    self.junk_scanned = false;
+                    self.start_junk_scan();
+                }
+            }
+        }
+        if self.junk_job.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+        let busy = self.junk_job.is_some();
+        ui.horizontal_top(|ui| {
+            super::pane(ui, p, self.pane_width, |ui| {
+                super::section_title(ui, p, "垃圾清理");
+                super::hint(ui, p, "只清理明确的临时/报告目录，不触碰文档、照片与软件数据");
+                super::form_row(ui, p, "清理时限", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.junk_min_hours)
+                            .range(0..=720)
+                            .suffix(" 小时"),
+                    );
+                });
+                super::hint(ui, p, "只清理修改时间早于此的文件（0 = 不限制）");
+                ui.add_space(4.0);
+                for (i, t) in self.junk_targets.iter().enumerate() {
+                    let stats = self.junk_stats.get(i).cloned().unwrap_or_default();
+                    let label = format!(
+                        "{}（{} 个 · {}）",
+                        t.name,
+                        stats.files,
+                        stats.size_text()
+                    );
+                    ui.checkbox(&mut self.junk_selected[i], label);
+                    super::hint(ui, p, t.desc);
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if super::icon_button_enabled(ui, p, !busy, "重新扫描").clicked() {
+                        self.junk_result.clear();
+                        self.start_junk_scan();
+                    }
+                    ui.add_enabled_ui(!busy && self.junk_scanned, |ui| {
+                        if super::danger_button(ui, p, "清理所选").clicked() {
+                            self.junk_confirm = true;
+                        }
+                    });
+                });
+                if self.junk_confirm {
+                    ui.label(
+                        egui::RichText::new("将永久删除所选分类中超龄的临时文件，确认继续？")
+                            .size(fs::SMALL)
+                            .color(p.warn),
+                    );
+                    ui.horizontal(|ui| {
+                        if super::danger_button(ui, p, "确认清理").clicked() {
+                            self.start_junk_clean();
+                        }
+                        if super::icon_button(ui, p, "取消").clicked() {
+                            self.junk_confirm = false;
+                        }
+                    });
+                }
+            });
+            super::pane_handle(ui, p, &mut self.pane_width);
+            super::work(ui, p, |ui| {
+                ui.horizontal(|ui| {
+                    super::section_title(ui, p, "扫描结果");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !busy && self.junk_scanned {
+                            let files: usize = self.junk_stats.iter().map(|s| s.files).sum();
+                            let bytes: u64 = self.junk_stats.iter().map(|s| s.bytes).sum();
+                            super::chip(
+                                ui,
+                                p,
+                                &format!(
+                                    "合计 {} 个 · {}",
+                                    files,
+                                    JunkStats { files, bytes }.size_text()
+                                ),
+                                p.accent,
+                            );
+                        }
+                    });
+                });
+                if let Some(job) = self.junk_job.as_ref() {
+                    super::job_row(ui, p, "处理中…", Some(job));
+                }
+                if !self.junk_result.is_empty() {
+                    super::hint(ui, p, &self.junk_result);
+                }
+                if !self.junk_note.is_empty() {
+                    super::hint(ui, p, &self.junk_note);
+                }
+                ui.add_space(6.0);
+                if self.junk_targets.is_empty() {
+                    super::empty_state(ui, p, "没有可清理的目录", "未检测到临时目录");
+                } else {
+                    let rows = self.junk_targets.clone();
+                    let stats = self.junk_stats.clone();
+                    super::table(
+                        ui,
+                        p,
+                        &["分类", "说明", "文件数", "占用"],
+                        rows.len(),
+                        |ui, i| {
+                            let t = &rows[i];
+                            let s = stats.get(i).cloned().unwrap_or_default();
+                            super::cell(ui, p, t.name);
+                            super::cell_dim(ui, p, t.desc);
+                            let files = if self.junk_scanned {
+                                format!("{}", s.files)
+                            } else {
+                                "-".to_owned()
+                            };
+                            let size = if self.junk_scanned {
+                                s.size_text()
+                            } else {
+                                "-".to_owned()
+                            };
+                            super::cell_dim(ui, p, files);
+                            super::cell_dim(ui, p, size);
+                        },
+                    );
+                }
+                ui.add_space(10.0);
+                super::card(ui, p, |ui| {
+                    ui.label(
+                        egui::RichText::new("清理说明")
+                            .size(fs::LABEL)
+                            .strong()
+                            .color(p.text),
+                    );
+                    super::hint(
+                        ui,
+                        p,
+                        "只扫描并删除用户临时文件、系统临时文件、崩溃转储与 Windows 错误报告；正在使用或无权限的文件会跳过。",
+                    );
+                    super::hint(
+                        ui,
+                        p,
+                        "清理前可先「重新扫描」确认占用大小，清理后会自动再扫描一次。",
+                    );
+                });
+            });
+        });
+    }
+
     fn ui_settings(
         &mut self,
         ui: &mut egui::Ui,
@@ -546,18 +1076,46 @@ impl SystemView {
             super::pane(ui, p, self.pane_width, |ui| {
                 super::section_title(ui, p, "外观与启动");
                 super::form_row(ui, p, "主题", |ui| {
-                    let dark = settings.theme == ThemeMode::Dark;
-                    if ui.selectable_label(dark, "深色").clicked() && !dark {
-                        settings.theme = ThemeMode::Dark;
-                        settings.save();
-                        theme_change = Some(settings.theme);
-                    }
-                    if ui.selectable_label(!dark, "浅色").clicked() && dark {
-                        settings.theme = ThemeMode::Light;
-                        settings.save();
-                        theme_change = Some(settings.theme);
+                    for (mode, label) in [
+                        (ThemeMode::Dark, "深色"),
+                        (ThemeMode::Light, "浅色"),
+                        (ThemeMode::FollowSystem, "跟随系统"),
+                    ] {
+                        let active = settings.theme == mode;
+                        if ui.selectable_label(active, label).clicked() && !active {
+                            settings.theme = mode;
+                            settings.save();
+                            theme_change = Some(mode);
+                        }
                     }
                 });
+                super::form_row(ui, p, "界面缩放", |ui| {
+                    let presets = [0.9f32, 1.0, 1.1, 1.2, 1.3];
+                    let current = presets
+                        .iter()
+                        .copied()
+                        .find(|v| (settings.ui_scale - v).abs() < 0.01)
+                        .unwrap_or(1.0);
+                    egui::ComboBox::from_id_salt("ui-scale")
+                        .width(96.0)
+                        .selected_text(format!("{:.2}×", current))
+                        .show_ui(ui, |ui| {
+                            for v in presets {
+                                let label = format!("{:.2}×", v);
+                                let selected = (current - v).abs() < 0.01;
+                                if ui.selectable_label(selected, label).clicked() {
+                                    settings.ui_scale = v;
+                                    ctx.set_zoom_factor(v);
+                                    settings.save();
+                                }
+                            }
+                        });
+                });
+                super::hint(
+                    ui,
+                    p,
+                    "跟随系统读取 Windows 深色/浅色应用模式，系统切换时自动更新",
+                );
                 super::form_row(ui, p, "启动进入", |ui| {
                     let mut home = settings.start_home;
                     if ui.checkbox(&mut home, "启动时回到首页").changed() {
@@ -571,10 +1129,7 @@ impl SystemView {
                 super::hint(
                     ui,
                     p,
-                    &format!(
-                        "软件版本 v{} · Rust 原生桌面版",
-                        crate::assets::version()
-                    ),
+                    &format!("软件版本 v{} · Rust 原生桌面版", crate::assets::version()),
                 );
                 super::hint(ui, p, "作者：老高 · QQ 846193 · 许可：MIT（开源免费）");
                 super::hint(ui, p, "纯本地离线工具，不上传、不收集任何数据。");
@@ -636,8 +1191,8 @@ impl SystemView {
                                 Ok(loaded) => {
                                     *settings = loaded;
                                     settings.save();
-                                    self.log_note =
-                                        format!("已从 {} 恢复设置", path.display());
+                                    ctx.set_zoom_factor(settings.ui_scale.clamp(0.8, 1.4));
+                                    self.log_note = format!("已从 {} 恢复设置", path.display());
                                     toast.show(ctx, ToastKind::Ok, "设置已恢复");
                                     theme_change = Some(settings.theme);
                                 }
@@ -666,6 +1221,7 @@ impl SystemView {
                         if super::icon_button(ui, p, "确认").clicked() {
                             *settings = Settings::default();
                             settings.save();
+                            ctx.set_zoom_factor(settings.ui_scale.clamp(0.8, 1.4));
                             self.reset_confirm = false;
                             theme_change = Some(settings.theme);
                             toast.show(ctx, ToastKind::Ok, "设置已恢复默认");
@@ -681,12 +1237,8 @@ impl SystemView {
                     UpdateState::Idle => ("尚未检查更新".to_owned(), p.text_dim),
                     UpdateState::Checking => ("正在检查…".to_owned(), p.accent),
                     UpdateState::Latest => ("已是最新版本".to_owned(), p.green),
-                    UpdateState::Available { tag, .. } => {
-                        (format!("发现新版本 {tag}"), p.warn)
-                    }
-                    UpdateState::Downloading { tag } => {
-                        (format!("正在下载更新 {tag}…"), p.accent)
-                    }
+                    UpdateState::Available { tag, .. } => (format!("发现新版本 {tag}"), p.warn),
+                    UpdateState::Downloading { tag } => (format!("正在下载更新 {tag}…"), p.accent),
                     UpdateState::Ready { tag, .. } => {
                         (format!("更新 {tag} 下载完成，可安装"), p.green)
                     }
@@ -728,7 +1280,11 @@ impl SystemView {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
                                 Err(e) => {
-                                    toast.show(ctx, ToastKind::Err, format!("启动安装程序失败：{e}"));
+                                    toast.show(
+                                        ctx,
+                                        ToastKind::Err,
+                                        format!("启动安装程序失败：{e}"),
+                                    );
                                 }
                             }
                         }
@@ -990,4 +1546,3 @@ fn test_page() -> image::RgbaImage {
     }
     img
 }
-

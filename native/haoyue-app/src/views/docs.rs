@@ -11,7 +11,20 @@ use crate::ocr::{self, Ocr};
 use crate::task::{now_secs, Job};
 use crate::theme::{fs, Palette};
 
-pub const TABS: &[&str] = &["文字识别", "PDF 工具", "文档转换", "文档水印", "PDF 阅读", "文档打印"];
+#[path = "docs_tasks.rs"]
+mod docs_tasks;
+
+type OcrJob = Job<Result<(String, usize, bool), String>>;
+type ReadChunkRx = std::sync::mpsc::Receiver<((usize, u32), Result<image::RgbaImage, String>)>;
+
+pub const TABS: &[&str] = &[
+    "文字识别",
+    "PDF 工具",
+    "文档转换",
+    "文档水印",
+    "PDF 阅读",
+    "文档打印",
+];
 
 pub struct DocsView {
     pub tab: usize,
@@ -24,12 +37,13 @@ pub struct DocsView {
     /// 结果模式：0 智能排版（表格还原），1 纯文本
     ocr_mode: usize,
     ocr_text: String,
-    ocr_job: Option<Job<Result<(String, usize, bool), String>>>,
+    ocr_job: Option<OcrJob>,
     ocr_cancel: Arc<AtomicBool>,
     ocr_note: String,
     /// 按需下载 OCR 引擎（约 40 MB）状态
     ocr_engine_loading: bool,
     ocr_engine_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    ocr_engine_prog: ocr::InstallProgress,
     // PDF
     pdf_files: Vec<PathBuf>,
     pdf_pages: String,
@@ -79,8 +93,24 @@ pub struct DocsView {
     /// 当前纹理对应的（页, 缩放%）键
     read_key: Option<(usize, u32)>,
     read_pending: Option<(usize, u32)>,
-    read_rx: Option<std::sync::mpsc::Receiver<((usize, u32), Result<image::RgbaImage, String>)>>,
+    read_rx: Option<ReadChunkRx>,
     read_note: String,
+    /// 页面显示尺寸（pt，已计入旋转）
+    read_sizes: Vec<(f32, f32)>,
+    /// 缩放跟随宽度自适应
+    read_fit_width: bool,
+    /// 显示缩略图侧栏
+    read_show_thumbs: bool,
+    /// 已加载的页面缩略图
+    read_thumbs: std::collections::HashMap<usize, egui::TextureHandle>,
+    /// 缩略图后台加载通道
+    read_thumb_rx: Option<std::sync::mpsc::Receiver<(usize, Result<image::RgbaImage, String>)>>,
+    /// 缩略图线程取消令牌（切换文档 / 关闭侧栏时置位）
+    read_thumb_cancel: Arc<AtomicBool>,
+    /// 邻页预渲染结果（下一页纹理缓存）
+    read_next_tex: Option<((usize, u32), egui::TextureHandle)>,
+    /// 邻页预渲染后台通道
+    read_next_rx: Option<ReadChunkRx>,
     // 水印
     wm_files: Vec<PathBuf>,
     wm_text: String,
@@ -100,6 +130,8 @@ pub struct DocsView {
     wm_cols: usize,
     /// 图片水印缩放百分比
     wm_scale_pct: u32,
+    /// PDF 文字水印保留文字层（矢量叠加，不栅格化）
+    wm_keep_text: bool,
     /// 预览缓存键与纹理
     wm_preview_key: String,
     wm_preview_tex: Option<egui::TextureHandle>,
@@ -120,6 +152,7 @@ impl Default for DocsView {
             ocr_note: String::new(),
             ocr_engine_loading: false,
             ocr_engine_rx: None,
+            ocr_engine_prog: ocr::InstallProgress::default(),
             pdf_files: Vec::new(),
             pdf_pages: "1-".to_owned(),
             pdf_quality: 70,
@@ -156,6 +189,14 @@ impl Default for DocsView {
             read_pending: None,
             read_rx: None,
             read_note: String::new(),
+            read_sizes: Vec::new(),
+            read_fit_width: true,
+            read_show_thumbs: true,
+            read_thumbs: std::collections::HashMap::new(),
+            read_thumb_rx: None,
+            read_thumb_cancel: Arc::new(AtomicBool::new(false)),
+            read_next_tex: None,
+            read_next_rx: None,
             wm_files: Vec::new(),
             wm_text: "内部资料".to_owned(),
             wm_size: 8,
@@ -169,6 +210,7 @@ impl Default for DocsView {
             wm_rotate: 0.0,
             wm_cols: 4,
             wm_scale_pct: 25,
+            wm_keep_text: true,
             wm_preview_key: String::new(),
             wm_preview_tex: None,
         }
@@ -179,7 +221,12 @@ impl DocsView {
     pub fn ui(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
         self.poll(toast, ctx);
         super::panel(ui, p, |ui| {
-            super::page_header(ui, p, "文档工具", "文字识别 · PDF 工具 · 转换与水印 · 文档打印");
+            super::page_header(
+                ui,
+                p,
+                "文档工具",
+                "文字识别 · PDF 工具 · 转换与水印 · 文档打印",
+            );
             super::subnav(ui, p, TABS, &mut self.tab);
             super::divider(ui, p);
             match self.tab {
@@ -250,6 +297,60 @@ impl DocsView {
                     self.read_pending = None;
                     self.read_note = "渲染线程异常退出".to_owned();
                 }
+            }
+        }
+        if let Some(rx) = &self.read_next_rx {
+            match rx.try_recv() {
+                Ok((key, Ok(img))) => {
+                    self.read_next_rx = None;
+                    let color = egui::ColorImage::from_rgba_unmultiplied(
+                        [img.width() as usize, img.height() as usize],
+                        img.as_raw(),
+                    );
+                    let tex =
+                        ctx.load_texture("pdf-reader-next", color, egui::TextureOptions::LINEAR);
+                    self.read_next_tex = Some((key, tex));
+                }
+                Ok((_, Err(_))) => {
+                    self.read_next_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    busy = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.read_next_rx = None;
+                }
+            }
+        }
+        if let Some(rx) = self.read_thumb_rx.take() {
+            let mut disconnected = false;
+            loop {
+                match rx.try_recv() {
+                    Ok((idx, Ok(img))) => {
+                        let color = egui::ColorImage::from_rgba_unmultiplied(
+                            [img.width() as usize, img.height() as usize],
+                            img.as_raw(),
+                        );
+                        let tex = ctx.load_texture(
+                            format!("pdf-thumb-{idx}"),
+                            color,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.read_thumbs.insert(idx, tex);
+                    }
+                    Ok((_, Err(_))) => {}
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        busy = true;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if !disconnected {
+                self.read_thumb_rx = Some(rx);
             }
         }
         if let Some(rx) = &self.ocr_engine_rx {
@@ -397,8 +498,65 @@ impl DocsView {
                         p,
                         "下载到用户数据目录，安装后离线可用、升级保留；也可把 Umi-OCR 的 umi-ocr 目录放到程序资源的 bin/ 下",
                     );
+                    if super::icon_button_enabled(
+                        ui,
+                        p,
+                        !self.ocr_engine_loading,
+                        "从本地 zip 安装…",
+                    )
+                    .clicked()
+                    {
+                        if let Some(zip) = rfd::FileDialog::new()
+                            .add_filter("OCR 引擎压缩包", &["zip"])
+                            .pick_file()
+                        {
+                            self.start_engine_install_zip(zip, ctx);
+                        }
+                    }
                     if self.ocr_engine_loading {
-                        super::busy_row(ui, p, "正在下载并解压 OCR 引擎（约 40 MB）…");
+                        let prog = &self.ocr_engine_prog;
+                        let bytes = prog.bytes.load(Ordering::Relaxed);
+                        let total = prog.total.load(Ordering::Relaxed);
+                        let stage = prog.stage.load(Ordering::Relaxed);
+                        let text = match stage {
+                            1 => {
+                                if total > 0 {
+                                    format!(
+                                        "正在下载 OCR 引擎：{:.1} / {:.1} MB",
+                                        bytes as f64 / 1048576.0,
+                                        total as f64 / 1048576.0
+                                    )
+                                } else {
+                                    format!(
+                                        "正在下载 OCR 引擎：{:.1} MB",
+                                        bytes as f64 / 1048576.0
+                                    )
+                                }
+                            }
+                            2 => "正在校验 OCR 引擎压缩包…".to_owned(),
+                            3 => "正在解压 OCR 引擎…".to_owned(),
+                            4 => "正在安装 OCR 引擎…".to_owned(),
+                            _ => "正在准备下载 OCR 引擎…".to_owned(),
+                        };
+                        let frac = if stage == 1 && total > 0 {
+                            (bytes as f32 / total as f32).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width((ui.available_width() - 90.0).max(160.0));
+                                if stage == 1 && total > 0 {
+                                    super::progress(ui, p, frac, &text);
+                                } else {
+                                    super::busy_row(ui, p, &text);
+                                }
+                            });
+                            if super::icon_button(ui, p, "取消安装").clicked() {
+                                self.ocr_engine_prog.cancel.store(true, Ordering::Relaxed);
+                                self.ocr_note = "正在取消安装…".to_owned();
+                            }
+                        });
                     }
                 } else {
                     let label = if crate::ocr::downloaded_available() {
@@ -434,11 +592,9 @@ impl DocsView {
                 if super::primary_button_enabled(ui, p, can, "开始识别").clicked() {
                     self.start_ocr(toast, ctx);
                 }
-                if self.ocr_job.is_some() {
-                    if super::icon_button(ui, p, "取消识别").clicked() {
-                        self.ocr_cancel.store(true, Ordering::Relaxed);
-                        self.ocr_note = "正在取消…".to_owned();
-                    }
+                if self.ocr_job.is_some() && super::icon_button(ui, p, "取消识别").clicked() {
+                    self.ocr_cancel.store(true, Ordering::Relaxed);
+                    self.ocr_note = "正在取消…".to_owned();
                 }
                 super::toolbar(ui, |ui| {
                     if super::icon_button_enabled(ui, p, !self.ocr_text.is_empty(), "复制文本")
@@ -594,16 +750,41 @@ impl DocsView {
         let _ = ctx;
     }
 
-    /// 后台下载并安装 OCR 引擎（约 40 MB）。
+    /// 后台下载并安装 OCR 引擎（约 40 MB），带进度与取消。
     fn start_engine_install(&mut self, ctx: &egui::Context) {
         if self.ocr_engine_loading {
             return;
         }
         self.ocr_engine_loading = true;
         self.ocr_note = "正在下载 OCR 引擎（约 40 MB）…".to_owned();
+        self.ocr_engine_prog.cancel.store(false, Ordering::Relaxed);
+        self.ocr_engine_prog.bytes.store(0, Ordering::Relaxed);
+        self.ocr_engine_prog.total.store(0, Ordering::Relaxed);
+        self.ocr_engine_prog.set_stage(0);
+        let prog = self.ocr_engine_prog.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(crate::ocr::install_engine());
+            let _ = tx.send(crate::ocr::install_engine_tracked(Some(&prog)));
+        });
+        self.ocr_engine_rx = Some(rx);
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
+
+    /// 从本地 zip 安装 OCR 引擎（校验完整性后原子替换）。
+    fn start_engine_install_zip(&mut self, zip: PathBuf, ctx: &egui::Context) {
+        if self.ocr_engine_loading {
+            return;
+        }
+        self.ocr_engine_loading = true;
+        self.ocr_note = "正在从本地 zip 安装 OCR 引擎…".to_owned();
+        self.ocr_engine_prog.cancel.store(false, Ordering::Relaxed);
+        self.ocr_engine_prog.bytes.store(0, Ordering::Relaxed);
+        self.ocr_engine_prog.total.store(0, Ordering::Relaxed);
+        self.ocr_engine_prog.set_stage(2);
+        let prog = self.ocr_engine_prog.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::ocr::install_engine_from_zip(&zip, Some(&prog)));
         });
         self.ocr_engine_rx = Some(rx);
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -708,6 +889,28 @@ impl DocsView {
                     }
                 });
                 super::hint(ui, p, "重采样内嵌图片，文字与矢量内容不变");
+                ui.horizontal(|ui| {
+                    if super::icon_button_enabled(
+                        ui,
+                        p,
+                        self.pdf_files.len() == 1 && !busy,
+                        "提取指定页…",
+                    )
+                    .clicked()
+                    {
+                        self.run_pdf_extract_range(toast, ctx);
+                    }
+                    if super::icon_button_enabled(
+                        ui,
+                        p,
+                        self.pdf_files.len() == 1 && !busy,
+                        "导出文本（TXT）",
+                    )
+                    .clicked()
+                    {
+                        self.run_pdf_extract_text(toast, ctx);
+                    }
+                });
                 if busy {
                     super::busy_row(ui, p, "正在处理 PDF…");
                 }
@@ -756,154 +959,25 @@ impl DocsView {
                         p,
                         "拆分可选择合并为一个 PDF、每页单独 PDF 或每 N 页一个 PDF；压缩只重采样内嵌图片；旋转按 90° 逐页写入页面角度。",
                     );
+                    super::hint(
+                        ui,
+                        p,
+                        "「提取指定页」按页码范围直接导出到一个新 PDF（留空为全部页）；「导出文本」解析内容流提取文字层为 TXT，扫描件请改用 OCR。",
+                    );
                 });
             });
         });
     }
 
-    fn run_pdf_merge(&mut self, toast: &mut Toast, ctx: &egui::Context) {
-        let files = self.pdf_files.clone();
-        let Some(target) = rfd::FileDialog::new()
-            .set_file_name("合并结果.pdf")
-            .save_file()
-        else {
-            return;
-        };
-        let now = now_secs();
-        self.pdf_job = Some(Job::spawn("合并 PDF", now, move || {
-            let bytes = crate::pdf::merge_pdfs(&files)?;
-            std::fs::write(&target, bytes).map_err(|e| format!("写入失败：{e}"))?;
-            Ok(format!("已合并为 {}", target.display()))
-        }));
-        let _ = toast;
-        let _ = ctx;
-    }
-
-    fn run_pdf_split(&mut self, toast: &mut Toast, ctx: &egui::Context) {
-        let Some(src) = self.pdf_files.first().cloned() else {
-            return;
-        };
-        let expr = self.pdf_pages.clone();
-        let mode = self.pdf_split_mode.min(2);
-        let every = self.pdf_split_every.max(1) as usize;
-        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
-            return;
-        };
-        let now = now_secs();
-        self.pdf_job = Some(Job::spawn("拆分 PDF", now, move || {
-            let doc = lopdf::Document::load(&src).map_err(|e| format!("读取失败：{e}"))?;
-            let total = doc.get_pages().len() as u32;
-            let pages = if expr.trim().is_empty() {
-                (1..=total).collect::<Vec<u32>>()
-            } else {
-                crate::pdf::parse_ranges(&expr, total)
-            };
-            if pages.is_empty() {
-                return Err("页码范围无效".to_owned());
-            }
-            let stem = src
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "output".to_owned());
-            match mode {
-                0 => {
-                    let bytes = crate::pdf::extract_pages(&src, &pages)?;
-                    let path = dir.join(format!("{stem}-提取.pdf"));
-                    std::fs::write(&path, bytes).map_err(|e| format!("写入失败：{e}"))?;
-                    Ok(format!("已提取 {} 页到 {}", pages.len(), path.display()))
-                }
-                1 => {
-                    for page in &pages {
-                        let bytes = crate::pdf::extract_pages(&src, &[*page])?;
-                        let path = dir.join(format!("{stem}_第{}页.pdf", page));
-                        std::fs::write(&path, bytes).map_err(|e| format!("写入失败：{e}"))?;
-                    }
-                    Ok(format!("已拆分出 {} 个 PDF", pages.len()))
-                }
-                _ => {
-                    let mut chunks = 0usize;
-                    for chunk in pages.chunks(every) {
-                        let bytes = crate::pdf::extract_pages(&src, chunk)?;
-                        let (a, b) = (chunk[0], *chunk.last().unwrap_or(&chunk[0]));
-                        let name = if a == b {
-                            format!("{stem}_第{a}页.pdf")
-                        } else {
-                            format!("{stem}_第{a}-{b}页.pdf")
-                        };
-                        std::fs::write(dir.join(name), bytes)
-                            .map_err(|e| format!("写入失败：{e}"))?;
-                        chunks += 1;
-                    }
-                    Ok(format!("已按每 {every} 页拆分为 {chunks} 个 PDF"))
-                }
-            }
-        }));
-        let _ = toast;
-        let _ = ctx;
-    }
-
-    fn run_pdf_compress(&mut self, toast: &mut Toast, ctx: &egui::Context) {
-        let Some(src) = self.pdf_files.first().cloned() else {
-            return;
-        };
-        let Some(target) = rfd::FileDialog::new()
-            .set_file_name(format!(
-                "{}_压缩.pdf",
-                src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
-            ))
-            .save_file()
-        else {
-            return;
-        };
-        let quality = self.pdf_quality;
-        let now = now_secs();
-        self.pdf_job = Some(Job::spawn("压缩 PDF", now, move || {
-            let before = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
-            let (bytes, images) = crate::pdf::compress_pdf(&src, quality, 1600)?;
-            std::fs::write(&target, &bytes).map_err(|e| format!("写入失败：{e}"))?;
-            let after = bytes.len() as u64;
-            let pct = if before > 0 {
-                (after as f64 / before as f64 * 100.0).round() as i64
-            } else {
-                0
-            };
-            Ok(format!(
-                "已压缩 {images} 张图片：{} → {}（{}%）· {}",
-                human_size(before),
-                human_size(after),
-                pct,
-                target.display()
-            ))
-        }));
-        let _ = toast;
-        let _ = ctx;
-    }
-
-    fn run_pdf_rotate(&mut self, degrees: i64, toast: &mut Toast, ctx: &egui::Context) {        let Some(src) = self.pdf_files.first().cloned() else {
-            return;
-        };
-        let Some(target) = rfd::FileDialog::new()
-            .set_file_name(format!(
-                "{}_旋转{degrees}度.pdf",
-                src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
-            ))
-            .save_file()
-        else {
-            return;
-        };
-        let now = now_secs();
-        self.pdf_job = Some(Job::spawn("旋转 PDF", now, move || {
-            let bytes = crate::pdf::rotate_pages(&src, degrees)?;
-            std::fs::write(&target, bytes).map_err(|e| format!("写入失败：{e}"))?;
-            Ok(format!("已保存 {}", target.display()))
-        }));
-        let _ = toast;
-        let _ = ctx;
-    }
-
     // ---------- 文档转换 ----------
 
-    fn ui_convert(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_convert(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         let busy = self.conv_job.is_some();
         ui.horizontal_top(|ui| {
             super::pane(ui, p, self.pane_width, |ui| {
@@ -1302,637 +1376,7 @@ impl DocsView {
         }));
     }
 
-    // ---------- 文档水印 ----------
-
-    fn ui_watermark(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
-        ui.horizontal_top(|ui| {
-            super::pane(ui, p, self.pane_width, |ui| {
-                super::section_title(ui, p, "水印设置");
-                super::toolbar(ui, |ui| {
-                    if super::icon_button(ui, p, "选择图片 / PDF…").clicked() {
-                        if let Some(files) = rfd::FileDialog::new()
-                            .add_filter("图片 / PDF", &["pdf", "jpg", "jpeg", "png", "webp", "bmp"])
-                            .pick_files()
-                        {
-                            self.wm_files = files;
-                        }
-                    }
-                    if super::icon_button(ui, p, "清空").clicked() {
-                        self.wm_files.clear();
-                    }
-                });
-                let pdf_n = self
-                    .wm_files
-                    .iter()
-                    .filter(|p| {
-                        p.extension()
-                            .map(|e| e.eq_ignore_ascii_case("pdf"))
-                            .unwrap_or(false)
-                    })
-                    .count();
-                super::hint(
-                    ui,
-                    p,
-                    &if pdf_n > 0 {
-                        format!("已选择 {} 个文件（含 PDF {pdf_n} 个）", self.wm_files.len())
-                    } else {
-                        format!("已选择 {} 个文件", self.wm_files.len())
-                    },
-                );
-                super::form_row(ui, p, "水印类型", |ui| {
-                    ui.selectable_value(&mut self.wm_mode, 0, "文字水印");
-                    ui.selectable_value(&mut self.wm_mode, 1, "图片水印");
-                });
-                if self.wm_mode == 0 {
-                    super::form_row(ui, p, "水印文字", |ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.wm_text).desired_width(140.0));
-                    });
-                    super::slider_row(ui, p, "字号", |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.wm_size, 2..=30)
-                                .suffix("% 短边")
-                                .fixed_decimals(0),
-                        );
-                    });
-                    super::form_row(ui, p, "颜色", |ui| {
-                        let mut color = egui::Color32::from_rgb(
-                            self.wm_color[0],
-                            self.wm_color[1],
-                            self.wm_color[2],
-                        );
-                        if ui.color_edit_button_srgba(&mut color).changed() {
-                            self.wm_color = [color.r(), color.g(), color.b()];
-                        }
-                    });
-                } else {
-                    super::toolbar(ui, |ui| {
-                        if super::icon_button(ui, p, "选择水印图片…").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("图片", &["png", "jpg", "jpeg", "webp", "bmp"])
-                                .pick_file()
-                            {
-                                self.wm_image = Some(path);
-                            }
-                        }
-                    });
-                    super::hint(
-                        ui,
-                        p,
-                        &self
-                            .wm_image
-                            .as_ref()
-                            .map(|p| {
-                                p.file_name()
-                                    .map(|s| s.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| p.display().to_string())
-                            })
-                            .unwrap_or_else(|| "未选择水印图片（PNG 透明图效果最佳）".to_owned()),
-                    );
-                    super::slider_row(ui, p, "缩放", |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.wm_scale_pct, 10..=60)
-                                .suffix("% 短边")
-                                .fixed_decimals(0),
-                        );
-                    });
-                }
-                super::slider_row(ui, p, "不透明度", |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut self.wm_opacity, 5..=100).suffix("%"),
-                    );
-                });
-                super::slider_row(ui, p, "旋转角度", |ui| {
-                    ui.add(
-                        egui::Slider::new(&mut self.wm_rotate, 0.0..=360.0)
-                            .suffix("°")
-                            .fixed_decimals(0),
-                    );
-                });
-                super::form_row(ui, p, "位置", |ui| {
-                    egui::ComboBox::from_id_salt("doc-wm-pos")
-                        .width(110.0)
-                        .selected_text(
-                            [
-                                "左上", "上中", "右上", "左中", "正中", "右中", "左下", "下中",
-                                "右下", "平铺",
-                            ][self.wm_pos.min(9)],
-                        )
-                        .show_ui(ui, |ui| {
-                            for (i, name) in [
-                                "左上", "上中", "右上", "左中", "正中", "右中", "左下", "下中",
-                                "右下", "平铺",
-                            ]
-                            .iter()
-                            .enumerate()
-                            {
-                                ui.selectable_value(&mut self.wm_pos, i, *name);
-                            }
-                        });
-                });
-                if self.wm_pos >= 9 {
-                    super::form_row(ui, p, "平铺列数", |ui| {
-                        ui.add(egui::DragValue::new(&mut self.wm_cols).range(1..=8));
-                    });
-                }
-                super::divider(ui, p);
-                let ready = !self.wm_files.is_empty()
-                    && self.wm_job.is_none()
-                    && if self.wm_mode == 0 {
-                        !self.wm_text.trim().is_empty()
-                    } else {
-                        self.wm_image.is_some()
-                    };
-                if super::primary_button_enabled(ui, p, ready, "加水印并另存").clicked() {
-                    let Some(dir) = rfd::FileDialog::new().pick_folder() else {
-                        return;
-                    };
-                    let files = self.wm_files.clone();
-                    let opts = crate::watermark::WatermarkOpts {
-                        mode: self.wm_mode,
-                        text: self.wm_text.clone(),
-                        size_pct: self.wm_size,
-                        opacity: self.wm_opacity as f32 / 100.0,
-                        color: self.wm_color,
-                        pos: self.wm_pos,
-                        rotate: self.wm_rotate,
-                        cols: self.wm_cols,
-                        scale_pct: self.wm_scale_pct,
-                    };
-                    let mark_path = self.wm_image.clone();
-                    let now = now_secs();
-                    self.wm_job = Some(Job::spawn("文档水印", now, move || {
-                        let mark_img = if opts.mode == 1 {
-                            let path = mark_path
-                                .as_ref()
-                                .ok_or_else(|| "请选择水印图片".to_owned())?;
-                            Some(encode::load(path)?)
-                        } else {
-                            None
-                        };
-                        // 另存到所选目录的「加水印输出」子文件夹，不覆盖原文件
-                        let out_dir = dir.join("加水印输出");
-                        std::fs::create_dir_all(&out_dir)
-                            .map_err(|e| format!("创建输出目录失败：{e}"))?;
-                        let mut imgs = 0usize;
-                        let mut pdfs = 0usize;
-                        let mut pdf_pages = 0usize;
-                        let mut skipped = 0usize;
-                        for path in &files {
-                            let ext = path
-                                .extension()
-                                .map(|e| e.to_string_lossy().to_ascii_lowercase())
-                                .unwrap_or_default();
-                            let stem = path
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_else(|| "file".to_owned());
-                            if ext == "pdf" {
-                                let rendered = match crate::pdf_render::render_pdf(path, 150, None) {
-                                    Ok(v) => v,
-                                    Err(_) => {
-                                        skipped += 1;
-                                        continue;
-                                    }
-                                };
-                                let mut pages = Vec::with_capacity(rendered.len());
-                                let mut ok = true;
-                                for img in &rendered {
-                                    match crate::watermark::apply(img, &opts, mark_img.as_ref()) {
-                                        Some(p) => pages.push(p),
-                                        None => {
-                                            ok = false;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if !ok || pages.is_empty() {
-                                    skipped += 1;
-                                    continue;
-                                }
-                                match crate::pdf::images_to_pdf(&pages, 150.0) {
-                                    Ok(bytes) => {
-                                        let target = out_dir.join(format!("{stem}.pdf"));
-                                        if std::fs::write(&target, bytes).is_ok() {
-                                            pdf_pages += pages.len();
-                                            pdfs += 1;
-                                        } else {
-                                            skipped += 1;
-                                        }
-                                    }
-                                    Err(_) => skipped += 1,
-                                }
-                            } else {
-                                let Ok(img) = encode::load(path) else {
-                                    skipped += 1;
-                                    continue;
-                                };
-                                let Some(out) =
-                                    crate::watermark::apply(&img, &opts, mark_img.as_ref())
-                                else {
-                                    skipped += 1;
-                                    continue;
-                                };
-                                let name = path
-                                    .file_name()
-                                    .map(|s| s.to_string_lossy().to_string())
-                                    .unwrap_or_else(|| format!("{stem}.png"));
-                                let target = out_dir.join(name);
-                                let fmt = Format::from_ext(
-                                    target
-                                        .extension()
-                                        .map(|e| e.to_string_lossy().to_string())
-                                        .unwrap_or_default()
-                                        .as_str(),
-                                );
-                                if encode::save(&target, &out, fmt, 92, 300, [255, 255, 255])
-                                    .is_ok()
-                                {
-                                    imgs += 1;
-                                } else {
-                                    skipped += 1;
-                                }
-                            }
-                        }
-                        let mut parts: Vec<String> = Vec::new();
-                        if imgs > 0 {
-                            parts.push(format!("{imgs} 张图片"));
-                        }
-                        if pdfs > 0 {
-                            parts.push(format!("{pdfs} 个 PDF（共 {pdf_pages} 页）"));
-                        }
-                        if parts.is_empty() {
-                            return Err(format!(
-                                "没有文件处理成功（跳过 {skipped} 个），请检查文件是否可读"
-                            ));
-                        }
-                        let mut msg = format!(
-                            "已处理 {}，保存到 {}",
-                            parts.join(" + "),
-                            out_dir.display()
-                        );
-                        if skipped > 0 {
-                            msg.push_str(&format!("（跳过 {skipped} 个）"));
-                        }
-                        Ok(msg)
-                    }));
-                }
-                if self.wm_job.is_some() {
-                    super::busy_row(ui, p, "处理中…");
-                }
-                if !self.wm_note.is_empty() {
-                    super::hint(ui, p, &self.wm_note);
-                }
-                let _ = toast;
-                let _ = ctx;
-            });
-            super::pane_handle(ui, p, &mut self.pane_width);
-            super::work(ui, p, |ui| {
-                super::section_title(ui, p, "水印预览");
-                let mark_name = self
-                    .wm_image
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default();
-                let key = format!(
-                    "{}|{}|{}|{}|{:?}|{}|{:.1}|{}|{}|{}",
-                    self.wm_mode,
-                    self.wm_text,
-                    self.wm_size,
-                    self.wm_opacity,
-                    self.wm_color,
-                    self.wm_pos,
-                    self.wm_rotate,
-                    self.wm_cols,
-                    self.wm_scale_pct,
-                    mark_name
-                );
-                if key != self.wm_preview_key {
-                    self.wm_preview_key = key;
-                    let page = image::RgbaImage::from_pixel(
-                        525,
-                        744,
-                        image::Rgba([255, 255, 255, 255]),
-                    );
-                    let opts = crate::watermark::WatermarkOpts {
-                        mode: self.wm_mode,
-                        text: self.wm_text.clone(),
-                        size_pct: self.wm_size,
-                        opacity: self.wm_opacity as f32 / 100.0,
-                        color: self.wm_color,
-                        pos: self.wm_pos,
-                        rotate: self.wm_rotate,
-                        cols: self.wm_cols,
-                        scale_pct: self.wm_scale_pct,
-                    };
-                    let mark = if self.wm_mode == 1 {
-                        self.wm_image.as_ref().and_then(|p| encode::load(p).ok())
-                    } else {
-                        None
-                    };
-                    if let Some(out) = crate::watermark::apply(&page, &opts, mark.as_ref()) {
-                        let color = egui::ColorImage::from_rgba_unmultiplied(
-                            [out.width() as usize, out.height() as usize],
-                            out.as_raw(),
-                        );
-                        match &mut self.wm_preview_tex {
-                            Some(tex) => tex.set(color, egui::TextureOptions::LINEAR),
-                            None => {
-                                self.wm_preview_tex = Some(ctx.load_texture(
-                                    "wm-preview",
-                                    color,
-                                    egui::TextureOptions::LINEAR,
-                                ));
-                            }
-                        }
-                    }
-                }
-                super::hint(ui, p, "A4 纸面预览 · 实际按原图 / PDF 页面尺寸等比绘制");
-                ui.add_space(6.0);
-                let avail = ui.available_size();
-                if let Some(tex) = self.wm_preview_tex.clone() {
-                    let aspect = 210.0_f32 / 297.0;
-                    let mut h = (avail.y - 52.0).max(180.0);
-                    let mut w = h * aspect;
-                    if w > avail.x - 8.0 {
-                        w = (avail.x - 8.0).max(120.0);
-                        h = w / aspect;
-                    }
-                    let (rect, resp) = ui
-                        .vertical_centered(|ui| {
-                            ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click())
-                        })
-                        .inner;
-                    ui.painter().image(
-                        tex.id(),
-                        rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        egui::Color32::WHITE,
-                    );
-                    ui.painter().rect_stroke(
-                        rect,
-                        egui::CornerRadius::same(4),
-                        egui::Stroke::new(1.0_f32, p.border),
-                        egui::StrokeKind::Inside,
-                    );
-                    if resp.clicked() && self.wm_pos < 9 {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            let col = (((pos.x - rect.left()) / rect.width()) * 3.0)
-                                .floor()
-                                .clamp(0.0, 2.0) as usize;
-                            let row = (((pos.y - rect.top()) / rect.height()) * 3.0)
-                                .floor()
-                                .clamp(0.0, 2.0) as usize;
-                            self.wm_pos = row * 3 + col;
-                        }
-                    }
-                }
-                ui.add_space(8.0);
-                let mode_desc = if self.wm_mode == 1 {
-                    format!("图片水印 · 缩放 {}% 短边", self.wm_scale_pct)
-                } else {
-                    format!("文字水印 · 字号 {}% 短边", self.wm_size)
-                };
-                let pos_desc = if self.wm_pos >= 9 {
-                    format!("平铺 {} 列", self.wm_cols)
-                } else {
-                    "九宫格定位（可点击纸面切换）".to_owned()
-                };
-                super::hint(
-                    ui,
-                    p,
-                    &format!(
-                        "{} 个待处理 · {} · {} · 输出到所选目录的「加水印输出」子文件夹",
-                        self.wm_files.len(),
-                        mode_desc,
-                        pos_desc
-                    ),
-                );
-                if self.wm_mode == 1 && self.wm_image.is_none() {
-                    super::hint(ui, p, "请先选择水印图片");
-                }
-            });
-        });
-    }
-
-    // ---------- PDF 阅读器 ----------
-
-    fn ui_read_pdf(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
-        // 键盘翻页 / 缩放（未聚焦输入框时）
-        if self.read_doc.is_some() && !ctx.wants_keyboard_input() {
-            let (prev, next, first, last, zoom_in, zoom_out) = ctx.input(|i| {
-                (
-                    i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::PageUp),
-                    i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::PageDown),
-                    i.key_pressed(egui::Key::Home),
-                    i.key_pressed(egui::Key::End),
-                    i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals),
-                    i.key_pressed(egui::Key::Minus),
-                )
-            });
-            if prev && self.read_page > 0 {
-                self.read_page -= 1;
-            }
-            if next && self.read_page + 1 < self.read_total {
-                self.read_page += 1;
-            }
-            if first {
-                self.read_page = 0;
-            }
-            if last && self.read_total > 0 {
-                self.read_page = self.read_total - 1;
-            }
-            if zoom_in {
-                self.read_zoom = (self.read_zoom + 0.1).min(3.0);
-            }
-            if zoom_out {
-                self.read_zoom = (self.read_zoom - 0.1).max(0.5);
-            }
-        }
-        ui.horizontal_top(|ui| {
-            super::pane(ui, p, self.pane_width, |ui| {
-                super::section_title(ui, p, "PDF 阅读器");
-                if super::primary_button(ui, p, "打开 PDF…").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("PDF 文档", &["pdf"])
-                        .pick_file()
-                    {
-                        match crate::pdf::page_count(&path) {
-                            Ok(n) if n > 0 => {
-                                self.read_doc = Some(path);
-                                self.read_total = n as usize;
-                                self.read_page = 0;
-                                self.read_zoom = 1.0;
-                                self.read_key = None;
-                                self.read_pending = None;
-                                self.read_rx = None;
-                                self.read_tex = None;
-                                self.read_note.clear();
-                            }
-                            Ok(_) => toast.show(ctx, ToastKind::Err, "该 PDF 没有页面"),
-                            Err(e) => toast.show(ctx, ToastKind::Err, e),
-                        }
-                    }
-                }
-                if let Some(doc) = &self.read_doc {
-                    let name = doc
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    super::hint(ui, p, &super::elide(&name, 30));
-                    super::divider(ui, p);
-                    super::form_row(ui, p, "页码", |ui| {
-                        let mut page1 = self.read_page + 1;
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut page1)
-                                    .range(1..=self.read_total.max(1)),
-                            )
-                            .changed()
-                        {
-                            self.read_page =
-                                (page1.saturating_sub(1)).min(self.read_total.saturating_sub(1));
-                        }
-                        ui.label(
-                            egui::RichText::new(format!("/ {}", self.read_total))
-                                .size(fs::SMALL)
-                                .color(p.text_dim),
-                        );
-                    });
-                    super::toolbar(ui, |ui| {
-                        if super::icon_button_enabled(ui, p, self.read_page > 0, "上一页").clicked()
-                        {
-                            self.read_page -= 1;
-                        }
-                        if super::icon_button_enabled(
-                            ui,
-                            p,
-                            self.read_page + 1 < self.read_total,
-                            "下一页",
-                        )
-                        .clicked()
-                        {
-                            self.read_page += 1;
-                        }
-                    });
-                    super::divider(ui, p);
-                    super::form_row(ui, p, "缩放", |ui| {
-                        if super::icon_button(ui, p, "缩小").clicked() {
-                            self.read_zoom = (self.read_zoom - 0.1).max(0.5);
-                        }
-                        ui.label(
-                            egui::RichText::new(format!("{:.0}%", self.read_zoom * 100.0))
-                                .size(fs::SMALL)
-                                .color(p.text),
-                        );
-                        if super::icon_button(ui, p, "放大").clicked() {
-                            self.read_zoom = (self.read_zoom + 0.1).min(3.0);
-                        }
-                    });
-                    if super::icon_button(ui, p, "实际大小（100%）").clicked() {
-                        self.read_zoom = 1.0;
-                    }
-                    super::hint(
-                        ui,
-                        p,
-                        "← / → 或 PageUp / PageDown 翻页 · Home / End 首末页 · Ctrl + 滚轮缩放",
-                    );
-                } else {
-                    super::hint(ui, p, "选择 PDF 文件后可逐页阅读、缩放与跳页");
-                }
-                if !self.read_note.is_empty() {
-                    super::hint(ui, p, &self.read_note);
-                }
-            });
-            super::pane_handle(ui, p, &mut self.pane_width);
-            super::work(ui, p, |ui| {
-                if self.read_doc.is_none() {
-                    super::empty_state(ui, p, "尚未打开 PDF", "点击左侧「打开 PDF…」选择文档");
-                    return;
-                }
-                // Ctrl + 滚轮缩放
-                let scroll = ui.input(|i| {
-                    if i.modifiers.ctrl {
-                        i.raw_scroll_delta.y
-                    } else {
-                        0.0
-                    }
-                });
-                if scroll.abs() > 0.1 {
-                    let delta = if scroll > 0.0 { 0.1 } else { -0.1 };
-                    self.read_zoom = (self.read_zoom + delta).clamp(0.5, 3.0);
-                }
-                self.ensure_read_render(ctx);
-                super::section_title(ui, p, "页面预览");
-                super::hint(
-                    ui,
-                    p,
-                    &format!(
-                        "第 {} / {} 页 · {:.0}%",
-                        self.read_page + 1,
-                        self.read_total.max(1),
-                        self.read_zoom * 100.0
-                    ),
-                );
-                ui.add_space(6.0);
-                let avail_h = (ui.available_height() - 6.0).max(160.0);
-                egui::Frame::new()
-                    .fill(p.canvas)
-                    .stroke(egui::Stroke::new(1.0_f32, p.border))
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::both()
-                            .max_height(avail_h - 20.0)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if let Some(tex) = &self.read_tex {
-                                    let size = tex.size_vec2() * 0.8;
-                                    ui.vertical_centered(|ui| {
-                                        let (rect, _) = ui
-                                            .allocate_exact_size(size, egui::Sense::hover());
-                                        ui.painter().image(
-                                            tex.id(),
-                                            rect,
-                                            egui::Rect::from_min_max(
-                                                egui::pos2(0.0, 0.0),
-                                                egui::pos2(1.0, 1.0),
-                                            ),
-                                            egui::Color32::WHITE,
-                                        );
-                                    });
-                                } else {
-                                    super::busy_row(ui, p, "正在渲染页面…");
-                                }
-                            });
-                    });
-            });
-        });
-    }
-
-    /// 当前页/缩放变化时在后台重新渲染（一次只保留一个在途请求）。
-    fn ensure_read_render(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.read_doc.clone() else {
-            return;
-        };
-        let zkey = (self.read_zoom * 100.0).round() as u32;
-        let key = (self.read_page, zkey);
-        if self.read_key == Some(key) || self.read_pending.is_some() {
-            return;
-        }
-        self.read_pending = Some(key);
-        self.read_tex = None;
-        let dpi = ((120.0 * self.read_zoom).round() as u32).clamp(72, 600);
-        let page = self.read_page as u32 + 1;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let result = crate::pdf_render::render_pdf(&path, dpi, Some((page, page)))
-                .and_then(|v| v.into_iter().next().ok_or_else(|| "没有渲染出页面".to_owned()));
-            let _ = tx.send((key, result));
-        });
-        self.read_rx = Some(rx);
-        ctx.request_repaint_after(std::time::Duration::from_millis(120));
-    }
-
-    // ---------- 阅读与打印 ----------
+    // ---------- 文档水印与 PDF 任务处理已拆分至 docs_tasks.rs ----------
 
     // ---------- 窗口拖放 ----------
 
@@ -2073,7 +1517,13 @@ impl DocsView {
         self.print_files = files;
     }
 
-    fn ui_reader(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_reader(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         if self.reader_printers.is_empty() {
             self.reader_printers = crate::printing::printers();
             if self.reader_printer.is_empty() {
@@ -2212,14 +1662,10 @@ impl DocsView {
                 } else {
                     super::toolbar(ui, |ui| {
                         if super::icon_button(ui, p, "全选").clicked() {
-                            for c in &mut self.print_checked {
-                                *c = true;
-                            }
+                            self.print_checked.fill(true);
                         }
                         if super::icon_button(ui, p, "取消全选").clicked() {
-                            for c in &mut self.print_checked {
-                                *c = false;
-                            }
+                            self.print_checked.fill(false);
                         }
                     });
                     enum QAction {
@@ -2266,13 +1712,7 @@ impl DocsView {
                                 super::cell_dim(ui, p, ext);
                                 let page_text = match pages {
                                     Some(n) => format!("{n} 页"),
-                                    None => {
-                                        let is_pdf = path
-                                            .extension()
-                                            .map(|e| e.eq_ignore_ascii_case("pdf"))
-                                            .unwrap_or(false);
-                                        if is_pdf { "—".to_owned() } else { "—".to_owned() }
-                                    }
+                                    None => "—".to_owned(),
                                 };
                                 super::cell_dim(ui, p, page_text);
                                 ui.horizontal(|ui| {
@@ -2458,7 +1898,9 @@ impl DocsView {
             } else if pages == 0 {
                 Ok(format!("已把 {docs} 个 Word 文档交给「{printer}」"))
             } else {
-                Ok(format!("已发送 {pages} 页 + {docs} 个 Word 文档到「{printer}」"))
+                Ok(format!(
+                    "已发送 {pages} 页 + {docs} 个 Word 文档到「{printer}」"
+                ))
             }
         }));
     }

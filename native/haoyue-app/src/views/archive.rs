@@ -1,4 +1,4 @@
-//! 压缩工具：调用随包 7-Zip（`electron/bin/7z.exe`）压缩 / 解压 / 分卷。
+//! 压缩工具：调用随包 7-Zip（`native/bin/7z.exe`）压缩 / 解压 / 分卷。
 //!
 //! 全程数组传参、不经 shell，避免路径中的空格与特殊字符被解释；
 //! 进度从 `-bsp1` 的百分比输出解析，支持中途取消。
@@ -27,8 +27,7 @@ struct Runner {
 
 impl Runner {
     fn spawn(args: Vec<String>) -> Result<Self, String> {
-        let exe = assets::seven_zip()
-            .ok_or_else(|| "未找到 7z.exe，请重新安装程序".to_owned())?;
+        let exe = assets::seven_zip().ok_or_else(|| "未找到 7z.exe，请重新安装程序".to_owned())?;
         let mut cmd = Command::new(&exe);
         cmd.args(&args)
             .stdout(Stdio::piped())
@@ -115,23 +114,21 @@ impl Runner {
             let child_slot = child_slot.clone();
             let done = done.clone();
             let ok = ok.clone();
-            std::thread::spawn(move || {
-                loop {
-                    let status = {
-                        let mut guard = child_slot.lock().unwrap();
-                        match guard.as_mut() {
-                            Some(c) => c.try_wait().ok().flatten(),
-                            None => Some(std::process::ExitStatus::default()),
-                        }
-                    };
-                    match status {
-                        Some(st) => {
-                            ok.store(st.success(), Ordering::Relaxed);
-                            done.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                        None => std::thread::sleep(std::time::Duration::from_millis(120)),
+            std::thread::spawn(move || loop {
+                let status = {
+                    let mut guard = child_slot.lock().unwrap();
+                    match guard.as_mut() {
+                        Some(c) => c.try_wait().ok().flatten(),
+                        None => Some(std::process::ExitStatus::default()),
                     }
+                };
+                match status {
+                    Some(st) => {
+                        ok.store(st.success(), Ordering::Relaxed);
+                        done.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    None => std::thread::sleep(std::time::Duration::from_millis(120)),
                 }
             });
         }
@@ -165,6 +162,8 @@ struct ArchiveEntry {
     modified: String,
 }
 
+type ArchiveListRx = std::sync::mpsc::Receiver<Result<(String, Vec<ArchiveEntry>), String>>;
+
 pub struct ArchiveView {
     /// 左参数栏宽度（可拖拽，0 表示未初始化）
     pub pane_width: f32,
@@ -195,7 +194,7 @@ pub struct ArchiveView {
     list_entries: Option<Vec<ArchiveEntry>>,
     list_title: String,
     list_loading: bool,
-    list_rx: Option<std::sync::mpsc::Receiver<Result<(String, Vec<ArchiveEntry>), String>>>,
+    list_rx: Option<ArchiveListRx>,
     runner: Option<Runner>,
     progress: u8,
     last: String,
@@ -361,7 +360,12 @@ impl ArchiveView {
                 super::hint(
                     ui,
                     p,
-                    &format!("共 {} 项（{} 个文件，{} 个文件夹）", entries.len(), files, dirs),
+                    &format!(
+                        "共 {} 项（{} 个文件，{} 个文件夹）",
+                        entries.len(),
+                        files,
+                        dirs
+                    ),
                 );
                 ui.add_space(4.0);
                 let h = (ui.available_height() - 8.0).max(160.0);
@@ -434,13 +438,13 @@ impl ArchiveView {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         } else if self.last.is_empty() {
-            super::hint(ui, p, "填写左侧参数后开始压缩或解压，这里会显示 7-Zip 的实时输出。");
-        } else {
-            ui.label(
-                egui::RichText::new(&self.last)
-                    .size(fs::BODY)
-                    .color(p.text),
+            super::hint(
+                ui,
+                p,
+                "填写左侧参数后开始压缩或解压，这里会显示 7-Zip 的实时输出。",
             );
+        } else {
+            ui.label(egui::RichText::new(&self.last).size(fs::BODY).color(p.text));
         }
         ui.add_space(6.0);
         super::divider(ui, p);
@@ -535,7 +539,13 @@ impl ArchiveView {
         });
     }
 
-    fn ui_compress(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_compress(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         self.refresh_auto_output();
         super::section_title(ui, p, "压缩设置");
         super::toolbar(ui, |ui| {
@@ -560,11 +570,13 @@ impl ArchiveView {
         if self.sources.is_empty() {
             super::hint(ui, p, "尚未添加要压缩的文件或文件夹");
         } else {
-            egui::ScrollArea::vertical().max_height(96.0).show(ui, |ui| {
-                for src in &self.sources {
-                    super::mono(ui, p, &src.display().to_string());
-                }
-            });
+            egui::ScrollArea::vertical()
+                .max_height(96.0)
+                .show(ui, |ui| {
+                    for src in &self.sources {
+                        super::mono(ui, p, &src.display().to_string());
+                    }
+                });
             super::hint(ui, p, &format!("共 {} 项", self.sources.len()));
         }
         super::divider(ui, p);
@@ -583,7 +595,11 @@ impl ArchiveView {
         super::form_row(ui, p, "格式", |ui| {
             egui::ComboBox::from_id_salt("arc-fmt")
                 .width(150.0)
-                .selected_text(if self.format == 0 { "7z（体积最小）" } else { "zip（兼容性最好）" })
+                .selected_text(if self.format == 0 {
+                    "7z（体积最小）"
+                } else {
+                    "zip（兼容性最好）"
+                })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.format, 0, "7z（体积最小）");
                     ui.selectable_value(&mut self.format, 1, "zip（兼容性最好）");
@@ -620,11 +636,19 @@ impl ArchiveView {
         if self.format == 0 {
             ui.checkbox(&mut self.encrypt_names, "加密文件名（仅 7z）");
             super::form_row(ui, p, "分卷", |ui| {
-                ui.add(egui::DragValue::new(&mut self.volume_mb).range(0..=2048).suffix(" MB"));
+                ui.add(
+                    egui::DragValue::new(&mut self.volume_mb)
+                        .range(0..=2048)
+                        .suffix(" MB"),
+                );
             });
             super::hint(ui, p, "加密文件名需同时设置密码；分卷填 0 表示不分割");
         } else {
-            super::hint(ui, p, "ZIP 仅加密内容（文件名可见），不支持分卷与加密文件名");
+            super::hint(
+                ui,
+                p,
+                "ZIP 仅加密内容（文件名可见），不支持分卷与加密文件名",
+            );
         }
         super::form_row(ui, p, "输出到", |ui| {
             if self.out_mode == 0 {
@@ -686,7 +710,13 @@ impl ArchiveView {
         self.output = out.display().to_string();
     }
 
-    fn ui_extract(&mut self, ui: &mut egui::Ui, p: &Palette, toast: &mut Toast, ctx: &egui::Context) {
+    fn ui_extract(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        toast: &mut Toast,
+        ctx: &egui::Context,
+    ) {
         super::section_title(ui, p, "解压设置");
         super::toolbar(ui, |ui| {
             if super::icon_button(ui, p, "选择压缩包…").clicked() {
@@ -709,24 +739,34 @@ impl ArchiveView {
         if self.archives.is_empty() {
             super::hint(ui, p, "尚未选择压缩包");
         } else {
-            super::hint(ui, p, &format!("已选择 {} 个压缩包，逐个自动解压", self.archives.len()));
-            egui::ScrollArea::vertical().max_height(96.0).show(ui, |ui| {
-                for a in &self.archives {
-                    let name = a
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| a.display().to_string());
-                    super::mono(ui, p, &super::elide(&name, 36));
-                }
-            });
+            super::hint(
+                ui,
+                p,
+                &format!("已选择 {} 个压缩包，逐个自动解压", self.archives.len()),
+            );
+            egui::ScrollArea::vertical()
+                .max_height(96.0)
+                .show(ui, |ui| {
+                    for a in &self.archives {
+                        let name = a
+                            .file_name()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| a.display().to_string());
+                        super::mono(ui, p, &super::elide(&name, 36));
+                    }
+                });
         }
         super::divider(ui, p);
         super::form_row(ui, p, "解压到", |ui| {
             egui::ComboBox::from_id_salt("arc-ex-mode")
                 .width(150.0)
                 .selected_text(
-                    ["同名子文件夹（推荐）", "压缩包所在目录", "桌面同名文件夹", "指定目录…"]
-                        [self.ex_mode.min(3)],
+                    [
+                        "同名子文件夹（推荐）",
+                        "压缩包所在目录",
+                        "桌面同名文件夹",
+                        "指定目录…",
+                    ][self.ex_mode.min(3)],
                 )
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.ex_mode, 0, "同名子文件夹（推荐）");
@@ -769,7 +809,6 @@ impl ArchiveView {
             self.start_list(toast, ctx);
         }
     }
-
 
     fn busy(&self) -> bool {
         self.runner
@@ -941,8 +980,23 @@ fn is_archive_path(path: &std::path::Path) -> bool {
         .unwrap_or_default();
     matches!(
         ext.as_str(),
-        "7z" | "zip" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "tbz2" | "xz" | "txz" | "lzma"
-            | "zst" | "cab" | "iso" | "wim" | "arj" | "lzh" | "001"
+        "7z" | "zip"
+            | "rar"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "tbz2"
+            | "xz"
+            | "txz"
+            | "lzma"
+            | "zst"
+            | "cab"
+            | "iso"
+            | "wim"
+            | "arj"
+            | "lzh"
+            | "001"
     )
 }
 
@@ -1047,7 +1101,8 @@ fn list_archive_entries(
             .rev()
             .find(|l| {
                 let t = l.trim();
-                !t.is_empty() && (t.contains("ERROR") || t.contains("错误") || t.contains("Wrong password"))
+                !t.is_empty()
+                    && (t.contains("ERROR") || t.contains("错误") || t.contains("Wrong password"))
             })
             .map(|l| l.trim().to_owned())
             .unwrap_or_default();
@@ -1073,11 +1128,7 @@ fn parse_slt(text: &str) -> Vec<ArchiveEntry> {
         if cur.is_empty() {
             return;
         }
-        let get = |key: &str| {
-            cur.iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.clone())
-        };
+        let get = |key: &str| cur.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
         if let Some(path) = get("Path") {
             if !path.is_empty() {
                 let is_dir = get("Folder").map(|v| v == "+").unwrap_or(false);
@@ -1132,7 +1183,13 @@ mod tests {
     fn 解压目标按模式计算() {
         let arc = std::path::Path::new("E:\\tmp\\a\\pack.tar.gz");
         assert!(extract_target(arc, 0, "").ends_with("pack.tar"));
-        assert_eq!(extract_target(arc, 1, ""), std::path::Path::new("E:\\tmp\\a"));
-        assert_eq!(extract_target(arc, 3, "D:\\out"), std::path::Path::new("D:\\out"));
+        assert_eq!(
+            extract_target(arc, 1, ""),
+            std::path::Path::new("E:\\tmp\\a")
+        );
+        assert_eq!(
+            extract_target(arc, 3, "D:\\out"),
+            std::path::Path::new("D:\\out")
+        );
     }
 }

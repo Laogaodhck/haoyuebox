@@ -1,4 +1,4 @@
-//! 图片合成布局（对应 `js/compose.js` 的 `computeLayout`）。
+//! 图片合成布局。
 //!
 //! 三种模式：横向拼接 / 纵向拼接（原尺寸 1:1、垂直主轴居中）、
 //! 网格拼图（每格取最大宽高，其余等比 contain 缩放并居中）。
@@ -51,7 +51,12 @@ fn round_i32(v: f32) -> i32 {
 }
 
 /// 计算合成布局；空输入返回 None。
-pub fn compute_layout(dims: &[Dim], mode: Mode, cols: Option<u32>, gap: u32) -> Option<ComposeLayout> {
+pub fn compute_layout(
+    dims: &[Dim],
+    mode: Mode,
+    cols: Option<u32>,
+    gap: u32,
+) -> Option<ComposeLayout> {
     if dims.is_empty() {
         return None;
     }
@@ -82,9 +87,17 @@ pub fn compute_layout(dims: &[Dim], mode: Mode, cols: Option<u32>, gap: u32) -> 
                 }
             }
             Some(if horiz {
-                ComposeLayout { width: total, height: cross, boxes }
+                ComposeLayout {
+                    width: total,
+                    height: cross,
+                    boxes,
+                }
             } else {
-                ComposeLayout { width: cross, height: total, boxes }
+                ComposeLayout {
+                    width: cross,
+                    height: total,
+                    boxes,
+                }
             })
         }
         Mode::Grid => {
@@ -214,13 +227,7 @@ mod tests {
         .unwrap();
         assert_eq!((g9.width, g9.height), (25, 10));
 
-        let gd = compute_layout(
-            &[Dim { w: 10, h: 10 }; 4],
-            Mode::Grid,
-            None,
-            0,
-        )
-        .unwrap();
+        let gd = compute_layout(&[Dim { w: 10, h: 10 }; 4], Mode::Grid, None, 0).unwrap();
         assert_eq!((gd.width, gd.height), (10, 40));
     }
 }

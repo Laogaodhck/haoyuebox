@@ -24,8 +24,6 @@ impl HomeView {
                     self.notice(ui, p);
                     ui.add_space(16.0);
                     self.grid(ui, p, module);
-                    ui.add_space(14.0);
-                    super::hint(ui, p, "老照片修复 · 软件卸载 · 垃圾清理：敬请期待");
                     ui.add_space(20.0);
                 });
             });
@@ -107,9 +105,7 @@ impl HomeView {
                             ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
                         ui.painter()
                             .circle_filled(dot.center(), 2.0, p.accent.gamma_multiply(0.8));
-                        ui.label(
-                            egui::RichText::new(line).size(fs::SMALL).color(p.text_dim),
-                        );
+                        ui.label(egui::RichText::new(line).size(fs::SMALL).color(p.text_dim));
                     });
                 }
             });
@@ -121,12 +117,42 @@ impl HomeView {
         ui.add_space(6.0);
 
         let cards: [(&str, &str, &str, Module); 6] = [
-            ("照", "照片工具", "AI 抠图换底 · 证件规格 · 300DPI 导出", Module::Photo),
-            ("排", "排版工具", "模板排版 · 逐张份数 · 分页导出与打印", Module::Sheet),
-            ("批", "批量工具", "批量重命名 · 去水印 · 格式转换 · 体积优化", Module::Batch),
-            ("文", "文档工具", "文字识别 · PDF 工具 · 转换与水印 · 文档打印", Module::Docs),
-            ("压", "压缩工具", "7z / ZIP 压缩与 16 种格式解压", Module::Archive),
-            ("系", "系统工具", "网络检测 · 打印机 · 设置与更新", Module::System),
+            (
+                "照",
+                "照片工具",
+                "AI 抠图换底 · 证件规格 · 300DPI 导出",
+                Module::Photo,
+            ),
+            (
+                "排",
+                "排版工具",
+                "模板排版 · 逐张份数 · 分页导出与打印",
+                Module::Sheet,
+            ),
+            (
+                "批",
+                "批量工具",
+                "批量重命名 · 去水印 · 格式转换 · 体积优化",
+                Module::Batch,
+            ),
+            (
+                "文",
+                "文档工具",
+                "文字识别 · PDF 工具 · 转换与水印 · 文档打印",
+                Module::Docs,
+            ),
+            (
+                "压",
+                "压缩工具",
+                "7z / ZIP 压缩与 16 种格式解压",
+                Module::Archive,
+            ),
+            (
+                "系",
+                "系统工具",
+                "网络检测 · 打印机 · 软件卸载 · 垃圾清理",
+                Module::System,
+            ),
         ];
         let avail = ui.available_width();
         let cols = if avail >= 760.0 {
