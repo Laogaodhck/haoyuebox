@@ -2,6 +2,17 @@
 
 本项目所有显著变更记录于此。版本号遵循语义化版本（主版本.次版本.修订号）。
 
+## [2.0.1] - 2026-12-23
+
+> 发布：[v2.0.1](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.1) —— 修复安装后应用图标显示
+
+### 修复
+- **桌面快捷方式 / exe 显示系统默认图标**：Rust 可执行文件此前未嵌入 `RT_GROUP_ICON` 资源，安装后的桌面快捷方式、
+  任务栏与资源管理器只能显示系统空白图标。新增 `native/haoyue-app/build.rs`，构建期经 `embed-resource` 把
+  `assets/icon.ico`（7 档尺寸）与 VERSIONINFO（产品名、文件说明、文件 / 产品版本随 `CARGO_PKG_VERSION` 自动生成）
+  嵌入 exe；NSIS 安装器补充安装 `icon.ico`、为开始菜单 / 桌面快捷方式显式指定图标，并调用 `SHChangeNotify`
+  刷新外壳图标缓存（覆盖安装旧版也能立即更新）；卸载时同步清理 `icon.ico`。
+
 ## [2.0.0] - 2026-12-23
 
 > 发布：[v2.0.0](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.0) —— 首个仅保留 Rust 原生桌面端（`native/`）的正式版本，

@@ -49,6 +49,7 @@ Section "主程序" SecMain
   SetOutPath "$INSTDIR"
   File "${STAGE}\${APP_EXE}"
   File "${STAGE}\archive.ico"
+  File "${STAGE}\icon.ico"
 
   ; 随包资源：人像抠图模型与 7-Zip
   SetOutPath "$INSTDIR\models"
@@ -60,9 +61,12 @@ Section "主程序" SecMain
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
-  CreateShortcut "$SMPROGRAMS\${APP_NAME}\卸载 ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\icon.ico" 0
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}\卸载 ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\icon.ico" 0
+  CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\icon.ico" 0
+
+  ; 刷新外壳图标缓存，避免覆盖安装后快捷方式仍显示旧图标
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   WriteRegStr HKCU "Software\${APP_KEY}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_KEY}" "DisplayName" "${APP_NAME}"
@@ -79,6 +83,8 @@ SectionEnd
 Section "Uninstall"
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\Uninstall.exe"
+  Delete "$INSTDIR\archive.ico"
+  Delete "$INSTDIR\icon.ico"
   RMDir /r "$INSTDIR\models"
   RMDir /r "$INSTDIR\bin"
   RMDir "$INSTDIR"

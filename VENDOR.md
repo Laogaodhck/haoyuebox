@@ -19,6 +19,7 @@
 | [crc32fast](https://github.com/srijs/rust-crc32fast) | 1.5.6 | OOXML(ZIP) 导出校验 | MIT OR Apache-2.0 |
 | [rayon](https://github.com/rayon-rs/rayon) | 1.12.0 | 批量图像并行处理 | MIT OR Apache-2.0 |
 | [tract-onnx](https://github.com/sonos/tract) | 0.23.12 | 纯 Rust CPU 推理 ONNX 抠图模型（无外部 DLL） | MIT OR Apache-2.0 |
+| [embed-resource](https://github.com/nabijaczleweli/rust-embed-resource) | 3.0.12（构建依赖） | 构建期把 `icon.ico` 与版本信息编译为资源嵌入 exe | MIT |
 
 ## 随包二进制与资产（native/）
 

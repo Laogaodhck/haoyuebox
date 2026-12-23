@@ -38,7 +38,7 @@ New-Item -ItemType Directory -Path (Join-Path $stage 'bin') | Out-Null
 
 Copy-Item (Join-Path $PSScriptRoot 'target\release\haoyue-toolbox.exe') $stage
 # 安装包与窗口图标素材
-Copy-Item (Join-Path $PSScriptRoot 'assets\icon.ico') $stage -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $PSScriptRoot 'assets\icon.ico') $stage
 # 压缩包图标关联用的图标资源
 Copy-Item (Join-Path $PSScriptRoot 'assets\archive.ico') $stage -ErrorAction SilentlyContinue
 

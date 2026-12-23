@@ -10,7 +10,7 @@ OCR 使用 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取�
 首次使用时[按需下载](https://github.com/Laogaodhck/haoyuebox/releases/download/ocr-engine-2.1.5/haoyue-ocr-engine-2.1.5.zip)
 后离线运行，无内置 Tesseract 回退。
 
-当前版本：**[v2.0.0](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.0)**（2026-12-23）
+当前版本：**[v2.0.1](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.1)**（2026-12-23）
 
 ## 功能
 
@@ -30,13 +30,13 @@ OCR 使用 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取�
 
 ### 安装与升级
 
-从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载（Windows 10/11 64 位），当前版本 **v2.0.0**：
+从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载（Windows 10/11 64 位），当前版本 **v2.0.1**：
 
-- [`haoyue-toolbox-Setup-2.0.0.exe`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.0/haoyue-toolbox-Setup-2.0.0.exe)：
+- [`haoyue-toolbox-Setup-2.0.1.exe`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.1/haoyue-toolbox-Setup-2.0.1.exe)：
   NSIS 安装版，可选安装目录、创建桌面快捷方式，装到 `%LOCALAPPDATA%\Programs\浩玥工具箱`（用户级，不写系统目录）
-- [`haoyue-toolbox-2.0.0-portable.zip`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.0/haoyue-toolbox-2.0.0-portable.zip)：
+- [`haoyue-toolbox-2.0.1-portable.zip`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.1/haoyue-toolbox-2.0.1-portable.zip)：
   免安装便携包（exe + `models/` + `bin/`）
-- [`SHA256SUMS.txt`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.0/SHA256SUMS.txt)：
+- [`SHA256SUMS.txt`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.1/SHA256SUMS.txt)：
   发布资产 SHA-256 校验和，下载后可执行 `sha256sum -c SHA256SUMS.txt` 校验完整性
 
 **应用内更新**：设置 → 检查更新，手动触发（联网仅发生在点击后），只匹配
@@ -125,6 +125,8 @@ CI（`.github/workflows/ci.yml`）在 push / PR 时运行 `cargo fmt --check`、
   （`ttf_subset.rs`）嵌入系统字体，文字可选中可搜索；按水印文本字形覆盖依次挑选系统字体
   （`load_system_font_for`，可用 `HAOYUE_PDF_FONT` 指定），缺字体或缺字时回退栅格重建。
 - **压缩**：7z 经参数数组调用、不经 shell；压缩包图标仅接管无关联的 `.7z` / `.zip`（HKCU 用户级，可恢复）。
+- **图标与版本资源**：`native/haoyue-app/build.rs` 在构建期把 `assets/icon.ico` 与 VERSIONINFO 嵌入 exe；
+  安装器同时安装 `icon.ico` 并为快捷方式显式指定图标，避免桌面 / 任务栏显示系统默认图标。
 - **OCR**：RapidOCR-json 独立进程管道一问一答，语言切换自动重启，退出随应用释放；图像增强与版面还原
   在原生端实现（`ocr_enhance.rs`），导出 TXT / DOCX / Excel。
 

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '补发模式：填已有 tag（如 v2.0.0）则构建 main 并把安装包上传到该 tag 的 Release；留空则仅出 artifact'
+        description: '补发模式：填已有 tag（如 v2.0.1）则构建 main 并把安装包上传到该 tag 的 Release；留空则仅出 artifact'
         required: false
         type: string
 

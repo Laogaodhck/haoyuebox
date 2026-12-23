@@ -1,6 +1,6 @@
 # Rust 原生桌面端（native/）
 
-> 版本：[2.0.0](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.0) · 平台：Windows 10/11 x64 · 许可：MIT
+> 版本：[2.0.1](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.1) · 平台：Windows 10/11 x64 · 许可：MIT
 
 `native/` 是浩玥工具箱的完整桌面实现：**Rust + egui/eframe 0.32**，用单一 exe 承载界面与算法，
 不依赖 Chromium、Node 或 WebView。所有照片、文档处理均在本机完成，不调用任何后端服务；
@@ -31,7 +31,7 @@
 
 ```
 native/
-├── Cargo.toml / Cargo.lock     # workspace：haoyue-core + haoyue-app（版本 2.0.0）
+├── Cargo.toml / Cargo.lock     # workspace：haoyue-core + haoyue-app（版本 2.0.1）
 ├── haoyue-core/                # 纯算法核心（无 UI、可脱离窗口单测）
 │   └── src/
 │       ├── specs.rs            # 证件规格模板（8 种）
@@ -44,6 +44,7 @@ native/
 │       ├── dewatermark.rs      # 去水印选区 / 蒙版 / 马赛克
 │       └── encode.rs           # JPG / PNG / WebP 编码（带 DPI、透明拍平、目标体积模式）
 ├── haoyue-app/                 # egui 界面与 Windows 平台能力
+│   ├── build.rs                # 构建期嵌入应用图标与 VERSIONINFO 版本资源
 │   ├── src/main.rs             # 入口、窗口参数、单实例检查（single_instance.rs）
 │   ├── src/app.rs              # 窗口外壳、导航、路由、全局 Toast、窗口级拖放、主题与窗口状态轮询
 │   ├── src/state.rs            # settings.json 读写、版本化迁移（SCHEMA_VERSION）、旧品牌目录迁移
@@ -63,7 +64,7 @@ native/
 ├── assets/
 │   ├── models/hivision_modnet.onnx    # 人像抠图模型（约 24.7 MB，随仓库）
 │   ├── scripts/*.ps1                  # 内嵌脚本：PDF 渲染、Word 转换 / 打印
-│   ├── icon.ico / icon.png            # 安装包与窗口图标
+│   ├── icon.ico / icon.png            # 应用图标（exe 资源嵌入、窗口、快捷方式与安装包）
 │   └── archive.ico                    # 压缩包图标
 ├── bin/                        # 随包外部二进制（7z.exe / 7z.dll；本地可放 umi-ocr，不入库）
 ├── packaging/installer.nsi     # NSIS 安装包脚本
