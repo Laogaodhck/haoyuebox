@@ -1,160 +1,91 @@
-# 变更说明 · 2026-12-23
+# v2.0.0 变更说明 · 2026-12-23
 
 > 适用仓库：`haoyuebox`（浩玥工具箱）
-> 变更基准：提交 `10dee81`（feat(native): 新增 Rust 原生桌面端并同步文档与发布流水线）
-> 版本状态：**仍为 1.11.4**（未升版本、未提交 git）
+> 发布标签：[`v2.0.0`](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.0)（2026-12-23）
+> 提交范围：`10dee81` → `c3e9958`（功能增强、P0/P1/P2 与仓库收敛）→ `472e7f4`（PDF 水印字体选择修复）
 
-本次改动分为两部分：一是原生端 4 项功能增强（图片压缩目标体积、PDF 水印保留文字层、PDF 阅读器增强、应用层单测接入 CI）；二是仓库收敛——**移除 Electron 端全部内容，仅保留 Rust 原生桌面端**。
+本版本是**首个仅保留 Rust 原生桌面端**（`native/`）的正式发布：移除 Electron 端全部内容，补齐 P0/P1/P2 评估项，
+并在 GitHub Actions 完成格式、Clippy、单测、打包与 Release 上传的完整流水线。
 
----
+## 一、P0 / P1 / P2 增强
 
-## 一、功能增强
+### P0
+- **批量任务并行与进度 / 取消**：批量重命名、去水印、格式转换、体积优化等任务按分块并行（rayon，保持输入顺序），
+  界面实时显示已完成进度，支持中途取消。
+- **设置版本化与损坏保护**：`settings.json` 增加 `schema_version`（当前 v2），旧结构自动规范化迁移
+  （界面缩放、窗口状态、主题等字段带范围钳制）；解析失败回退默认值并保留原文件；迁移前自动快照备份（保留最近 3 份）。
+- **版本与打包校验**：版本升至 **2.0.0**；`native/build-release.ps1` 生成 `SHA256SUMS.txt`（LF 换行，兼容 `sha256sum -c`）。
 
-### 1. 图片压缩「目标体积」模式
+### P1
+- **PDF 阅读器**：缩略图后台渲染支持取消；当前页就绪后自动预渲染下一页，命中邻页缓存直接切换。
+- **OCR 引擎安装**：校验安装包 9 个关键文件、显示解压进度、支持从本地 zip 导入、解压到临时目录后原子替换安装目录。
+- **PDF 能力补齐**：
+  - 图片水印支持矢量叠加（图像 XObject + 软蒙版 SMask），保留原页面内容；
+  - 新增「提取指定页」（页码范围）与「导出文本（TXT）」（支持按页提取）。
+- **PDF 文字水印字体选择**：`load_system_font_for(text)` 依次检查系统字体（黑体 / 楷体 / 仿宋 / 等线 / 微软雅黑 / Arial）
+  并优先选择覆盖水印全部字符的字体，可用 `HAOYUE_PDF_FONT` 指定；无可用字体或缺字时回退栅格重建。
 
-图片压缩新增按目标文件体积自动调参，在尽量保住画质与分辨率的前提下把单张图片压到指定大小以内。
+### P2
+- **系统工具**：新增「软件卸载」（枚举 HKLM 64/32 + HKCU 已安装程序、搜索、卸载、打开安装目录）与
+  「垃圾清理」（临时目录 / 崩溃转储 / WER 归档等分类扫描、按修改时间过滤、确认后清理并统计释放空间）；
+  清理首页占位文案。
+- **体验优化**：单实例运行（重复启动提示已有窗口，`HAOYUE_ALLOW_MULTI=1` 可跳过）；主题支持「跟随系统」；
+  界面缩放 90–130%；窗口位置 / 大小 / 最大化状态记忆（延迟防抖保存）。
+- **工程质量**：CI 增加 `cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings`；
+  视图层补充纯逻辑单测（`elide` / `mix` / `for_label`）；`docs` / `batch` / `photo` 视图任务逻辑拆分至 `*_tasks.rs`。
 
-**行为**
-- 压缩方式可选「按质量 / 按目标体积」，目标体积范围 20–20480 KB（默认 500 KB）。
-- JPEG：在质量 30–95 之间二分查找满足体积的最高质量；仍超标则按 0.85 倍等比缩小后重试，最多 12 轮，长边下限 64px。
-- 极端情况（目标过小）返回尽可能小的结果，并标记「未达目标」，批量处理时在结果汇总中提示未达标数量。
-- 支持「最大边长」预限制，先限边再压体积。
+## 二、Rust 原生端功能范围
 
-**生效入口**
-- 原生端：照片工具 → 图片压缩；批量工具 → 体积优化（输出 `{原名}.jpg`）。
-- 核心算法：`native/haoyue-core/src/encode.rs` 新增 `encode_to_target()`，返回 `TargetOut { bytes, quality, width, height, fits }`。
+- 六模块：照片工具（证照生成 / 图片转换 / 图片压缩含目标体积 / 图片合成）、排版工具（4 步批量排版）、
+  批量工具（重命名 / 去水印 / 格式转换 / 体积优化 / 批量打印）、文档工具（OCR / PDF 工具 / 文档转换 / 水印 / PDF 阅读器 / 打印队列）、
+  压缩工具（7z / ZIP 压缩解压 / 内容浏览 / 图标关联）、系统工具（功能菜单 / 网络检测 / 打印机 / 设置 / 软件卸载 / 垃圾清理）。
+- 本地能力：MODNet 人像分割（纯 Rust tract 推理）、RapidOCR-json 按需下载、WinRT `Windows.Data.Pdf` 渲染、
+  Word / WPS COM 转换与打印、GDI 静默打印、纯 Rust TrueType 子集化与 PDF 矢量水印。
+- 发布资产：`haoyue-toolbox-Setup-2.0.0.exe`（NSIS 安装版）、`haoyue-toolbox-2.0.0-portable.zip`（便携包）、
+  `SHA256SUMS.txt`；OCR 引擎仍按需下载（`haoyue-ocr-engine-2.1.5.zip`）。
 
-**涉及文件**
-- `native/haoyue-core/src/encode.rs`：目标体积编码核心及 4 项新增测试。
-- `native/haoyue-app/src/views/photo.rs`、`native/haoyue-app/src/views/batch.rs`：压缩方式与目标体积控件、调用逻辑。
+## 三、仓库收敛（移除 Electron 端）
 
-> 说明：Electron 端（`js/compress.js`、`index.html`、`tools/test-compress.cjs`）本轮曾同步实现同一能力并通过 41 项单测，随后按要求随 Electron 端整体移除；最终仓库中该功能仅存在于 Rust 原生端。
+- 删除 Electron 全部内容（138 个受跟踪文件）：`electron/`、`js/`、`css/`、`vendor/`、`tools/`、`index.html`、
+  `package.json` / `package-lock.json`、ESLint / Prettier 配置、`start.bat` 及 Electron 时代旧文档。
+- 原生资源迁移：7-Zip 与 OCR 引擎目录改为 `native/bin/`；图标迁入 `native/assets/`；`assets.rs` 去除旧 Electron 路径回退。
+- 配置更新：`ci.yml` / `release.yml` 仅保留 Rust 作业；Dependabot 改为 cargo（`/native`）+ GitHub Actions；
+  `.gitignore` / `.gitattributes` 按 Rust 单端重写。
+- 文档重写：`README.md`、`VENDOR.md`、`docs/native-rust.md` 同步为 Rust 单端说明，并保留历史 Release 与 Git 历史可查。
 
-### 2. PDF 文字水印「保留文字层」模式（原生端）
-
-文档水印的文字水印新增「保留文字层（矢量叠加）」，不再把 PDF 逐页栅格重建，而是把水印文字作为矢量信息叠加到原 PDF 上。
-
-**行为与优势**
-- 原图内容不重编码，PDF 体积增量小；水印文字可选中、可搜索、可复制。
-- 支持位置（九宫格 / 平铺）、字号、颜色、不透明度、旋转角度，并正确处理页面 `/Rotate` 与继承的 MediaBox。
-- 字体来源：系统字体按 `simhei.ttf` → `simkai.ttf` → `simfang.ttf` → `Deng.ttf` → `msyh.ttf` → `arial.ttf` 顺序查找，可用环境变量 `HAOYUE_PDF_FONT` 指定；仅嵌入用到的字符子集。
-- **自动回退**：未找到可用字体、目标字体缺字或遇到无法处理的 PDF 时，自动转回原 150 DPI 栅格重建流程；批量结果会提示「N 个 PDF 已回退栅格模式」。
-- 默认开启，可在水印面板取消勾选以强制使用原栅格方式。
-
-**涉及文件**
-- 新增 `native/haoyue-app/src/ttf_subset.rs`（570 行）：纯 Rust TrueType 解析与最小子集化——表目录、cmap format 4/12、hmtx/loca/glyf、复合字形组件重映射、sfnt 重建、head 校验和修正；2 项单测。
-- 新增 `native/haoyue-app/src/pdf_watermark.rs`（494 行）：向 PDF 追加矢量文字水印（Type0 / CIDFontType2 / Identity-H、FontFile2 子集嵌入、ToUnicode CMap、透明度 ExtGState、坐标与旋转换算）；1 项含真实渲染校验的单测。
-- `native/haoyue-app/src/views/docs.rs`：水印面板新增复选框、先矢量后栅格的分支与回退计数。
-- `native/haoyue-app/src/main.rs`：注册新模块。
-
-### 3. 原生 PDF 阅读器：缩略图侧栏 + 适应宽度
-
-**行为**
-- **页面缩略图侧栏**（默认显示，可勾选关闭）：后台线程分批（每批 12 页）以 72 DPI 渲染页面缩略图并缩至长边 120px，经通道回传纹理，不阻塞主界面；点击缩略图跳转到对应页，加载中显示占位。
-- **适应宽度**（默认开启）：按当前页实际页面尺寸（含 MediaBox 与 `/Rotate`）和可用内容宽度自动计算缩放，窗口或参数栏尺寸变化时实时适配；手动缩放（按钮、Ctrl+滚轮、键盘）后自动退出该模式，可随时点回；工具栏展示「第 x / y 页 · z%」状态。
-
-**涉及文件**
-- `native/haoyue-app/src/pdf.rs`：新增 `page_sizes_pt()`（读取并继承 MediaBox、`/Rotate`，异常时回退 A4 尺寸）。
-- `native/haoyue-app/src/views/docs.rs`：阅读器状态扩展（页面尺寸、缩略图缓存与接收通道）及界面布局改造。
-
-### 4. 应用层单测接入 CI
-
-- `.github/workflows/ci.yml` 的 `rust` job 在核心单测后新增：
-  ```
-  cargo test --manifest-path native/Cargo.toml -p haoyue-app -- --skip 状态查询不崩溃
-  ```
-- 被跳过的「状态查询不崩溃」会调用 `reg.exe` 查询注册表，在受限环境中会被拦截；常规 Windows 环境可单独运行。
-- `.github/workflows/release.yml` 打包前同样执行核心与应用层两套单测。
-
----
-
-## 二、仓库收敛：移除 Electron 端，仅保留 Rust 原生端
-
-### 删除内容（138 个受跟踪文件，约 6.5 万行）
-
-| 类别 | 内容 |
-|------|------|
-| Electron 源码 | `electron/`（主进程、预加载、归档/图标/打印等模块） |
-| 渲染层 | `js/`（30 个模块）、`css/`、`index.html` |
-| 构建与测试 | `tools/`（49 个测试/构建脚本）、`vendor/`（23 个第三方库，含 pdf.js、mammoth 等） |
-| 包管理 | `package.json`、`package-lock.json`、`eslint.config.js`、`.prettierignore`、`.prettierrc.json`、`start.bat` |
-| 旧文档 | `docs/` 下 9 份 Electron 时代文档（架构总览、评估、缺陷报告、OCR 专项报告、安全兼容性等） |
-| 本地残留 | `node_modules/`、`release-build/`、`release-build-win7/`（不入库，本地清理） |
-
-删除后，仓库受跟踪文件仅位于 `native/`、`docs/` 和根目录配置/说明文件。
-
-### 原生资源迁移
-
-| 资源 | 原位置 | 新位置 | 说明 |
-|------|--------|--------|------|
-| 7-Zip 命令行与库 | `electron/bin/7z.exe`、`7z.dll` | `native/bin/` | 打包时复制到安装目录与便携包的 `bin/` |
-| 应用图标 | `assets/icon.ico`、`icon.png` | `native/assets/` | `theme.rs`、`installer.nsi` 同步引用 |
-| 本地 OCR 引擎 | `electron/bin/umi-ocr/` | `native/bin/umi-ocr/` | 本地目录，已加入 `.gitignore`；仍支持界面按需下载安装 |
-
-### 运行期资源查找调整（`native/haoyue-app/src/assets.rs`）
-
-- 查找顺序：exe 同级 → exe 下的 `resources/` → 上级目录 → 上上级目录 → 用户数据目录 → 开发树 `native/assets`、`native/bin`。
-- 移除了对旧 Electron 路径的回退；7-Zip 固定识别 `bin/7z.exe`，RapidOCR 固定识别 `bin/umi-ocr/RapidOCR-json.exe`。
-- 原生端安装包/便携包内的 `bin/`、`models/`、`archive.ico` 结构保持不变，已有用户的安装目录无需调整。
-
-### 打包与安装脚本
-
-- `native/build-release.ps1`：7z 与 OCR 引擎改为从 `native/bin/` 取用，并同时打包 `7z.dll`；去除对旧版 Electron 路径与 electron-builder 缓存的相关描述。
-- `native/packaging/installer.nsi`：安装/卸载图标路径改为 `..\assets\icon.ico`。
-- 清理 `haoyue-core`、`haoyue-app` 源码注释中对已删除 `js/` 与 Electron 实现的引用（仅注释变动，无逻辑改动）。
-
-### CI / 发布 / 仓库配置
-
-- `ci.yml`：仅保留 `rust` job——`cargo check --all-targets`、`haoyue-core` 单测、`haoyue-app` 单测（跳过注册表探测用例）。
-- `release.yml`：仅保留 `rust-windows` job——标签版本校验改读 `native/Cargo.toml`；单元测试后安装 NSIS（未预装时）并执行 `native/build-release.ps1`；支持 tag 推送与 `workflow_dispatch` 补发/仅出 artifact。Electron 构建、Win7 兼容包、浏览器版与 electron-updater 通道不再产出。
-- `dependabot.yml`：依赖巡检由 npm 改为 cargo（`/native`），保留 GitHub Actions 巡检。
-- `.gitignore` / `.gitattributes`：按 Rust 单端重写（忽略 `native/target/`、`release-rust/` 等；`*.onnx` 标记 binary，`*.ps1` / `*.nsi` 固定 CRLF）。
-
-### 文档
-
-- 重写 `README.md`（Rust 单端说明：安装升级、OCR 按需下载、开发命令、发布流程、目录结构、许可）、`docs/native-rust.md`（平台约束、资源位置、构建测试、CI 与排查）、`VENDOR.md`（Rust 依赖 10 项、7-Zip 26.03、MODNet 模型、RapidOCR 资产登记）。
-- `CHANGELOG.md` 顶部新增 `[Unreleased] - 2026-12-23` 条目；`2026-12-22` 的 Unreleased 条目补充 4 项功能增强说明；历史条目保留原样。
-
----
-
-## 三、兼容性与影响
-
-- **用户数据**：原生端数据目录、设置键与旧版保持一致，已安装用户升级不受影响。
-- **旧版 Electron 入口**：不再构建与发布；已安装的 Electron 版可继续使用，但不会再有更新。
-- **OCR 引擎**：界面在线下载路径不变（`ocr-engine-2.1.5` 资产）；手动放置目录改为 `bin/umi-ocr/`，原生安装目录/便携包内结构不变。
-- **7-Zip**：随安装包分发于 `bin/`（本次补入 `7z.dll`），使用方式不变。
-- **版本号来源**：`package.json` 已移除，版本号唯一来源为 `native/Cargo.toml`（工作区继承给两个 crate）。
-- **未删除的本地目录**：`.ci-repro/`（内含被其他进程占用的 `app.asar`）本地删除失败，已在 `.git/info/exclude` 忽略，不影响入库与构建。
-
----
-
-## 四、验证记录（本地）
+## 四、验证与发布记录
 
 | 检查 | 结果 |
 |------|------|
-| `cargo check --manifest-path native/Cargo.toml --all-targets` | 通过，无警告 |
-| `cargo test --manifest-path native/Cargo.toml -p haoyue-core` | 72 passed / 1 ignored |
-| `cargo test --manifest-path native/Cargo.toml -p haoyue-app -- --skip 状态查询不崩溃` | 35 passed / 2 ignored（需本机 OCR 引擎 / Office）/ 1 filtered |
-| YAML 语法校验（`ci.yml`、`release.yml`、`dependabot.yml`） | 解析通过 |
-| `native/build-release.ps1` PowerShell 语法检查 | 通过 |
-| 原生资源路径抽查 | `native/assets/icon.ico`、`icon.png`、`archive.ico`、`models/hivision_modnet.onnx`、`native/bin/7z.exe`、`7z.dll`、`bin/umi-ocr/RapidOCR-json.exe` 均存在 |
+| `cargo fmt --all -- --check` | 通过 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 通过 |
+| `cargo test -p haoyue-core` | 72 passed / 1 ignored（真模型推理手动触发） |
+| `cargo test -p haoyue-app -- --skip 状态查询不崩溃` | 47 passed / 2 ignored（需本机 OCR 引擎 / Office）/ 1 filtered |
+| 本地 `native/build-release.ps1` | 生成便携包、NSIS 安装包与 `SHA256SUMS.txt`，`sha256sum -c` 通过 |
+| GitHub Actions CI（run `51180755897`） | 格式、编译、Clippy、核心与应用层单测全绿 |
+| GitHub Actions 发布（run `51180766729`） | 单测、NSIS 安装、打包与 Release 上传成功 |
 
-未执行：完整 `build-release.ps1` 打包与 NSIS 编译（耗时且会覆盖现有 `release-rust/` 产物）；原生 GUI 截图复验（阅读器缩略图 / 适应宽度、水印面板、目标体积压缩面板）。
+发布资产（GitHub Release [`v2.0.0`](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.0)）：
 
----
+| 资产 | 大小 | 说明 |
+|------|------|------|
+| `haoyue-toolbox-Setup-2.0.0.exe` | 34,000,514 B | NSIS 安装版（Win10/11 x64） |
+| `haoyue-toolbox-2.0.0-portable.zip` | 38,753,348 B | 免安装便携包（exe + models + bin） |
+| `SHA256SUMS.txt` | 282 B | SHA-256 校验和（`sha256sum -c` 兼容） |
 
-## 五、待办与建议
+> 发布过程中修复的 CI 环境问题：`windows-latest` 无中文字体时，原 `load_system_font()` 会选中 `arial.ttf`，
+> 导致文字水印测试缺字 panic；现按水印文本字形覆盖选择字体（`472e7f4`），无中文字体环境验证回退栅格模式。
 
-1. **提交与版本**：目前尚未 commit，版本仍为 1.11.4。发版时建议将 `native/Cargo.toml` 的 version 升至 1.12.0（新增功能 + 破坏性仓库调整）后再打 tag。
-2. **提交拆分建议**（任选）：
-   - 单次提交：`refactor!: 移除 Electron 端，仅保留 Rust 原生端，并补充压缩目标体积 / PDF 矢量水印 / 阅读器增强`
-   - 或分两次：先 `feat(native): 压缩目标体积、PDF 水印保留文字层、阅读器缩略图与适应宽度`，再 `refactor!: 移除 Electron 端`。
-   - 中文 commit message 建议写入 UTF-8 文件后使用 `git commit -F 文件`，避免 PowerShell 管道编码损失。
-3. **发版前复验**：本机运行一次 `native/build-release.ps1`，确认安装包 / 便携包内含 `bin/7z.exe`、`7z.dll`、`archive.ico`、`models/`；实际窗口中目视确认 3 项带界面改动的功能。
-4. **CI 首次运行**：推送后确认 windows-latest 上 `haoyue-app` 除跳过用例外的单测全部通过。
-5. **清理**：占用解除后可删除本地 `.ci-repro/`；`release-rust/` 待下次打包重新生成。
+## 五、兼容性与注意事项
 
+- **用户数据**：`%APPDATA%\浩玥工具箱`（设置、日志、OCR 引擎）覆盖安装与卸载均保留；首次启动可自动迁移旧品牌目录。
+- **仅 Windows 10/11 x64**：无 Win7 兼容包与浏览器版；安装包未做代码签名（SmartScreen 提示选「更多信息 → 仍要运行」）。
+- **依赖系统能力**：PDF 渲染需系统 `Windows.Data.Pdf`；Word → PDF / 打印需本机 Word 或 WPS；OCR 引擎首次使用时联机下载或手动安装。
+- **旧版 Electron**：不再构建与发布，已安装的旧 Electron 版可继续使用但不再更新。
 
+## 六、文档同步
 
-
-
+- `README.md`：补充当前版本与 v2.0.0 资产直链、校验和说明、新功能与字体选择说明、文档索引。
+- `docs/native-rust.md`：更新版本链接、PDF 水印字体选择策略、打包产物 `SHA256SUMS.txt`、发布工作流上传清单。
+- `CHANGELOG.md`：将 2.0.0 整理为单一正式版本条目（合并 2026-12-22 未发版记录，补充修复与发布信息）。
+- `VENDOR.md`：验证入口同步 fmt / clippy 门禁。

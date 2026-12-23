@@ -28,6 +28,4 @@ Thumbs.db
 *.log
 
 # 本地杂项（临时素材，不入库）
-Setup logo/
-7z ico/
 .screenshots/

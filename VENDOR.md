@@ -65,4 +65,5 @@
 
 - `cargo test --manifest-path native/Cargo.toml --workspace`：`haoyue-core`（纯算法）与
   `haoyue-app`（导出、水印、排版、批处理、字体子集、PDF 矢量水印等）测试；
-- CI 还执行 `cargo check --all-targets` 与 `haoyue-app` 应用层单测（跳过依赖本机注册表的用例）。
+- CI 还执行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、
+  `cargo check --all-targets` 与 `haoyue-app` 应用层单测（跳过依赖本机注册表的用例）。

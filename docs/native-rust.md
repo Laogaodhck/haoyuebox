@@ -1,6 +1,6 @@
 # Rust 原生桌面端（native/）
 
-> 版本：2.0.0 · 平台：Windows 10/11 x64 · 许可：MIT
+> 版本：[2.0.0](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.0) · 平台：Windows 10/11 x64 · 许可：MIT
 
 `native/` 是浩玥工具箱的完整桌面实现：**Rust + egui/eframe 0.32**，用单一 exe 承载界面与算法，
 不依赖 Chromium、Node 或 WebView。所有照片、文档处理均在本机完成，不调用任何后端服务；
@@ -52,7 +52,7 @@ native/
 │   ├── src/printing.rs         # GDI 静默打印（CreateDCW / StretchDIBits，份数 / 单双面）
 │   ├── src/text.rs / text_print.rs    # GDI 文字栅格化、纯文本按 A4 分页打印
 │   ├── src/pdf.rs / pdf_render.rs     # PDF 合并 / 拆分 / 旋转 / 压缩；WinRT 逐页渲染
-│   ├── src/pdf_watermark.rs    # PDF 矢量文字水印（字体子集嵌入、保留原图与文字层）
+│   ├── src/pdf_watermark.rs    # PDF 矢量文字 / 图片水印（字体按文本字形覆盖选择、子集嵌入，保留原图与文字层）
 │   ├── src/ttf_subset.rs       # TrueType 字体解析与最小子集化（纯 Rust）
 │   ├── src/word.rs / office.rs        # Office/WPS COM 转 PDF 与打印；DOCX / XLSX 最小 OOXML 导出
 │   ├── src/ocr.rs / ocr_enhance.rs    # RapidOCR-json 管道、引擎下载安装、图像增强、智能排版
@@ -81,6 +81,7 @@ native/
 | 7-Zip `7z.exe` / `7z.dll` | 随仓库 `native/bin/`，打包时复制到 `bin/` | 压缩 / 解压 / 列表解析全部经参数数组调用，不经 shell |
 | OCR 引擎 | 应用内按需下载 | Release 资产 `haoyue-ocr-engine-2.1.5.zip`（RapidOCR-json），GitHub → `gh-proxy.com` → `ghproxy.net` 镜像回退；解压校验后装到 `%APPDATA%/浩玥工具箱/ocr-engine/umi-ocr`；也可手动放到 `bin/umi-ocr/`；可用 `HAOYUE_OCR_ENGINE_DIR` / `HAOYUE_OCR_ENGINE_URL` 覆盖。**无内置 Tesseract 回退** |
 | PDF 渲染 | 系统自带 `Windows.Data.Pdf`（WinRT） | 通过内嵌 PowerShell 脚本调用，仅需 Windows 10/11，不引入 pdfium/mupdf 二进制 |
+| PDF 水印字体 | 系统字体目录 `%WINDIR%\Fonts` | 按 `simhei.ttf` → `simkai.ttf` → `simfang.ttf` → `Deng.ttf` → `msyh.ttf` → `arial.ttf` 依次检查字形覆盖，优先选包含水印全部字符的字体；可用 `HAOYUE_PDF_FONT` 指定；无可用字体或缺字时回退栅格重建 |
 | Word → PDF / Word 打印 | 本机 Microsoft Word 或 WPS Office | 经 PowerShell 调用 COM 接口；未安装时界面明确提示 |
 | 打印 | Windows GDI | 直接绘制内存位图到打印机 DC，静默无弹窗；支持份数与单双面 |
 | 检查更新 | `curl.exe` 访问 GitHub API | 仅匹配 `haoyue-toolbox-Setup-*.exe` 原生资产，下载到临时目录后以 `/S` 安装；便携包不自动更新 |
@@ -130,6 +131,7 @@ powershell -ExecutionPolicy Bypass -File native/build-release.ps1
   - `release-rust/haoyue-toolbox-<ver>-portable.zip`（exe + models + bin，本地若存在 `native/bin/umi-ocr` 会一并打入）
   - `release-rust/haoyue-toolbox-Setup-<ver>.exe`（NSIS 安装包；脚本按 PATH → 官方安装目录 →
     旧版打包缓存顺序自动查找 `makensis`）
+  - `release-rust/SHA256SUMS.txt`（便携包 / 安装包 / 主程序的 SHA-256 校验和，LF 换行，兼容 `sha256sum -c`）
 - 版本号：唯一来源为 `native/Cargo.toml` 的 `workspace.package.version`（两个 crate 经 `version.workspace = true` 继承）；
   发版时递增并更新 `CHANGELOG.md`。
 - 本地开发运行 `cargo run` 时，模型读取 `native/assets/models/hivision_modnet.onnx`；7z 读取 `native/bin/7z.exe`；
@@ -142,7 +144,7 @@ powershell -ExecutionPolicy Bypass -File native/build-release.ps1
   `cargo test -p haoyue-app`（跳过注册表探测用例）。
 - `release.yml` 的 `rust-windows` job：tag push（`v*`）或手动触发时，校验标签与 `native/Cargo.toml` 版本一致 →
   核心与应用层单测 → 未预装 NSIS 时 `choco install nsis` → 运行 `build-release.ps1`
-  → 上传 `haoyue-toolbox-Setup-*.exe` 与 `haoyue-toolbox-*-portable.zip` 到该标签的 Release
+  → 上传 `haoyue-toolbox-Setup-*.exe`、`haoyue-toolbox-*-portable.zip` 与 `SHA256SUMS.txt` 到该标签的 Release
   （无标签时上传为构建产物）。
 - Dependabot 每周巡检 `native` 的 Cargo 依赖与 GitHub Actions。
 

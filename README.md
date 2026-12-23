@@ -10,6 +10,8 @@ OCR 使用 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取�
 首次使用时[按需下载](https://github.com/Laogaodhck/haoyuebox/releases/download/ocr-engine-2.1.5/haoyue-ocr-engine-2.1.5.zip)
 后离线运行，无内置 Tesseract 回退。
 
+当前版本：**[v2.0.0](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.0)**（2026-12-23）
+
 ## 功能
 
 | 模块 | 能力 |
@@ -28,11 +30,14 @@ OCR 使用 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取�
 
 ### 安装与升级
 
-从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载（Windows 10/11 64 位）：
+从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载（Windows 10/11 64 位），当前版本 **v2.0.0**：
 
-- `haoyue-toolbox-Setup-<版本>.exe`：NSIS 安装版，可选安装目录、创建桌面快捷方式，
-  装到 `%LOCALAPPDATA%\Programs\浩玥工具箱`（用户级，不写系统目录）
-- `haoyue-toolbox-<版本>-portable.zip`：免安装便携包（exe + `models/` + `bin/`）
+- [`haoyue-toolbox-Setup-2.0.0.exe`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.0/haoyue-toolbox-Setup-2.0.0.exe)：
+  NSIS 安装版，可选安装目录、创建桌面快捷方式，装到 `%LOCALAPPDATA%\Programs\浩玥工具箱`（用户级，不写系统目录）
+- [`haoyue-toolbox-2.0.0-portable.zip`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.0/haoyue-toolbox-2.0.0-portable.zip)：
+  免安装便携包（exe + `models/` + `bin/`）
+- [`SHA256SUMS.txt`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.0/SHA256SUMS.txt)：
+  发布资产 SHA-256 校验和，下载后可执行 `sha256sum -c SHA256SUMS.txt` 校验完整性
 
 **应用内更新**：设置 → 检查更新，手动触发（联网仅发生在点击后），只匹配
 `haoyue-toolbox-Setup-*.exe` 资产并下载后以 `/S` 静默安装；便携包请手动更新。
@@ -106,6 +111,8 @@ CI（`.github/workflows/ci.yml`）在 push / PR 时运行 `cargo fmt --check`、
 ## 文档
 
 - Rust 原生桌面端（功能、架构、构建、资源与排查）：[docs/native-rust.md](docs/native-rust.md)
+- v2.0.0 变更说明（P0/P1/P2 增强、Electron 端移除、验证与发布记录）：[docs/change-note-2026-12-23.md](docs/change-note-2026-12-23.md)
+- 版本历史：[CHANGELOG.md](CHANGELOG.md)
 - 第三方版本登记：[VENDOR.md](VENDOR.md)
 
 ## 技术要点
@@ -115,7 +122,8 @@ CI（`.github/workflows/ci.yml`）在 push / PR 时运行 `cargo fmt --check`、
 - **PDF 渲染与打印**：PDF 逐页渲染使用 Win10/11 自带 `Windows.Data.Pdf`（WinRT，经内嵌 PowerShell 脚本调用）；
   Word → PDF / 打印走本机 Office / WPS COM；打印通过 GDI 直接绘制内存位图到打印机 DC，支持份数与单双面。
 - **PDF 文字水印**：`native/haoyue-app/src/pdf_watermark.rs` 以矢量文字叠加，纯 Rust 的 TrueType 子集化
-  （`ttf_subset.rs`）嵌入系统字体，文字可选中可搜索；缺字体或缺字时回退栅格重建。
+  （`ttf_subset.rs`）嵌入系统字体，文字可选中可搜索；按水印文本字形覆盖依次挑选系统字体
+  （`load_system_font_for`，可用 `HAOYUE_PDF_FONT` 指定），缺字体或缺字时回退栅格重建。
 - **压缩**：7z 经参数数组调用、不经 shell；压缩包图标仅接管无关联的 `.7z` / `.zip`（HKCU 用户级，可恢复）。
 - **OCR**：RapidOCR-json 独立进程管道一问一答，语言切换自动重启，退出随应用释放；图像增强与版面还原
   在原生端实现（`ocr_enhance.rs`），导出 TXT / DOCX / Excel。

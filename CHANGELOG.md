@@ -4,111 +4,72 @@
 
 ## [2.0.0] - 2026-12-23
 
+> 发布：[v2.0.0](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.0) —— 首个仅保留 Rust 原生桌面端（`native/`）的正式版本，
+> 资产：`haoyue-toolbox-Setup-2.0.0.exe`、`haoyue-toolbox-2.0.0-portable.zip`、`SHA256SUMS.txt`。
+
 ### 新增
-- **批量任务并行与进度/取消**：重命名 / 去水印 / 格式转换 / 体积优化等批量任务按分块并行处理（rayon，保持输入顺序），
+#### Rust 原生桌面端与基础能力
+- **Rust 原生桌面端**（`native/`）：`haoyue-core`（纯算法 crate）+ `haoyue-app`（egui/eframe 0.32 界面与 Windows 平台能力），
+  单一 `haoyue-toolbox.exe`，无 Chromium / Node 依赖；六模块（照片 / 排版 / 批量 / 文档 / 压缩 / 系统）与既有功能对齐并补齐缺失项
+- **照片工具**：证照生成（MODNet 抠图、笔刷修补 / 擦除、6 底色 + 自定义、8 种证件规格、300DPI 导出与六寸排版）、
+  图片转换（JPG/PNG/WebP）、图片压缩（按质量 / **按目标体积**，JPEG 在质量 30–95 二分并最多 12 轮等比缩小）、图片合成（拼接 / 网格）
+- **排版工具**：4 步批量排版，8 种规格、5 种相纸、竖向 / 横向、0–15mm 安全边距、裁切线开关、每张份数（1–99，逐张可调）、
+  自动分页、可从照片工具取当前成品
+- **批量工具**：批量重命名（规则编号 + 逐行自定义名、筛选、自然排序、冲突 / 非法名状态、两阶段安全回退）、去除水印、格式转换、
+  体积优化、批量打印（A4/B5/A5/A3/Letter/4×6、方向、边距、统一旋转与行内逐张旋转 / 重置、缩略图）
+- **文档工具**：文字识别（RapidOCR-json：中英 / 仅中文 / 英文，图片与 PDF 逐页，对比度拉伸 / 锐化 / 纠偏，智能排版 / 纯文本，可取消，
+  导出 TXT / DOCX / Excel）· PDF 工具（合并 / 拆分三种输出形式 / 压缩 / 旋转 ±90° / 提取指定页 / 导出文本 TXT）·
+  文档转换（图片→PDF 合并 / 单张 / A4 适印与质量；PDF→PNG/JPG；Word→PDF 经本机 Word / WPS COM）·
+  文档水印（文字 / 图片、九宫格、平铺、0–360° 旋转、A4 预览；PDF 文字水印支持「保留文字层」矢量叠加与字体子集嵌入，
+  **图片水印支持矢量叠加（图像 XObject + SMask）**）· PDF 阅读器（50–300% 缩放、适应宽度、页面缩略图侧栏、键盘翻页、Ctrl+滚轮）·
+  文档打印队列（勾选 / 排序 / 移除、页码范围、打印机 / 份数 / 单双面，列队或合并打印）
+- **压缩工具**：7z / ZIP 压缩（密码、加密文件名仅 7z、等级预设、分卷）、16 种格式解压（覆盖策略、目标位置策略、多选队列）、
+  压缩包内容浏览、压缩包图标关联（HKCU 用户级，`.7z` / `.zip` → `archive.ico`，不覆盖已有系统关联，可恢复）
+- **系统工具**：功能菜单、网络检测（端口 + DNS + 网卡信息）、打印机（默认打印机、添加打印机向导、系统打印设置、测试页）、
+  设置（主题 / 启动页 / 数据目录 / 导出诊断日志 / 备份恢复 / 检查更新与下载安装）
+
+#### P0 / P1 / P2 增强
+- **批量任务并行与进度 / 取消**：批量重命名、去水印、格式转换、体积优化等按分块并行处理（rayon，保持输入顺序），
   进度实时显示并支持中途取消
-- **设置版本化与损坏保护**：`settings.json` 增加 `schema_version`（当前 v2），旧结构自动规范化迁移；
+- **设置版本化与损坏保护**：`settings.json` 增加 `schema_version`（当前 v2），旧结构自动规范化迁移并钳制非法范围；
   解析失败回退默认并保留原文件；迁移前自动快照备份（保留最近 3 份）
-- **PDF 能力补齐**：图片水印支持矢量叠加（图像 XObject + 软蒙版 SMask，保留原页面内容）；
-  新增「提取指定页」（页码范围）与「导出文本（TXT）」（支持按页提取）
-- **PDF 阅读器增强**：缩略图后台渲染可取消、当前页就绪后预渲染下一页、命中邻页缓存直接切换
-- **OCR 引擎安装增强**：安装包完整性校验（9 个关键文件）、解压进度显示、支持从本地 zip 导入、
-  原子替换安装目录（先解压到临时目录再整体替换）
-- **系统工具新增「软件卸载」与「垃圾清理」**：枚举已安装程序（HKLM 64/32 + HKCU，跳过系统组件），
-  支持搜索、查看详情、卸载与打开安装目录；垃圾清理覆盖临时目录 / 崩溃转储 / WER 归档等分类，
-  可按修改时间过滤（0–720 小时），清理前确认并统计释放空间
-- **体验优化**：单实例运行（重复启动提示已有窗口，`HAOYUE_ALLOW_MULTI=1` 可跳过）；主题支持「跟随系统」；
-  界面缩放 90–130%；窗口位置 / 大小 / 最大化状态记忆（延迟防抖保存）
-- **工程与质量**：CI 增加 `cargo fmt --check` 与 `cargo clippy --workspace --all-targets -- -D warnings`；
-  视图层补充纯逻辑单测；`docs / batch / photo` 视图任务逻辑拆分至 `*_tasks.rs`；
-  版本升至 **2.0.0**；本地打包脚本输出 `SHA256SUMS.txt`（sha256sum 兼容格式）
+- **PDF 阅读器增强**：缩略图后台渲染可取消；当前页就绪后预渲染下一页、命中邻页缓存直接切换
+- **OCR 引擎安装增强**：安装包完整性校验（9 个关键文件）、解压进度显示、支持本地 zip 导入、原子替换安装目录
+- **系统工具新增「软件卸载」与「垃圾清理」**：枚举已安装程序（HKLM 64/32 + HKCU，跳过系统组件），支持搜索、查看详情、
+  卸载与打开安装目录；垃圾清理覆盖临时目录 / 崩溃转储 / WER 归档等分类，按修改时间过滤（0–720 小时），清理前确认并统计释放空间
+- **体验优化**：单实例运行（重复启动提示已有窗口，`HAOYUE_ALLOW_MULTI=1` 可跳过）；主题支持「跟随系统」；界面缩放 90–130%；
+  窗口位置 / 大小 / 最大化状态记忆（延迟防抖保存）
+- **工程与质量**：CI 增加 `cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings`；
+  视图层补充纯逻辑单测（`elide` / `mix` / `for_label`）；`docs / batch / photo` 视图任务逻辑拆分至 `*_tasks.rs`
 
 ### 变更
-- **仓库仅保留 Rust 原生桌面端**：移除 Electron 版全部内容——`js/`、`electron/`、`css/`、`vendor/`、`tools/`、
-  `index.html`、`package.json` / `package-lock.json`、ESLint / Prettier 配置、`start.bat` 及 Electron 专用文档；
+- **仓库仅保留 Rust 原生桌面端**：移除 Electron 版全部内容（`js/`、`electron/`、`css/`、`vendor/`、`tools/`、`index.html`、
+  `package.json` / `package-lock.json`、ESLint / Prettier 配置、`start.bat` 及 Electron 专用文档，共 138 个受跟踪文件）；
   Electron 构建产物（Win7 兼容包、浏览器版、electron-updater 通道）不再产出
-- 原生资源整理：
-  - `7z.exe` / `7z.dll` 迁入 `native/bin/`（随包复制到安装目录与便携包的 `bin/`）
-  - 图标 `icon.ico` / `icon.png` 迁入 `native/assets/`，`theme.rs`、NSIS 脚本与打包脚本同步路径
-  - 本地 OCR 引擎目录改为 `native/bin/umi-ocr`（gitignore），打包脚本与 `assets.rs` 仅查找 `bin/`
-  - `assets.rs` 去除旧版 Electron 路径回退，开发树回退为 `native/assets` 与 `native/bin`
-- CI / 发布：`ci.yml` 仅保留 Rust job（`cargo fmt --check`、`cargo clippy -D warnings`、`cargo check --all-targets`、`haoyue-core` 与 `haoyue-app` 单测）；
-  `release.yml` 仅保留 `rust-windows` job，标签版本校验改读 `native/Cargo.toml`，打包前跑核心与应用层单测；
+- 原生资源整理：`7z.exe` / `7z.dll` 迁入 `native/bin/`（随包复制到安装目录与便携包 `bin/`）；图标 `icon.ico` / `icon.png`
+  迁入 `native/assets/`；本地 OCR 引擎目录改为 `native/bin/umi-ocr`（gitignore）；`assets.rs` 去除旧版 Electron 路径回退
+- CI / 发布：`ci.yml` 仅保留 Rust job（fmt / clippy / `cargo check --all-targets` / 核心与应用层单测）；
+  `release.yml` 仅保留 `rust-windows` job（标签版本校验读 `native/Cargo.toml`、单测、按需安装 NSIS、打包并上传 Release）；
   Dependabot 从 npm 改为 cargo（`/native`）+ GitHub Actions
-- 文档：`README.md`、`VENDOR.md`、`docs/native-rust.md` 重写为仅 Rust 原生端说明；删除 Electron 专属旧文档。
-  此前历史条目保留原样
-
-## [Unreleased] - 2026-12-22
-
-> 本批变更新增 Rust 原生桌面端（`native/`）。版本号仍沿用 **1.11.4**（`package.json`、`native/Cargo.toml`
-> 与已发布的 v1.11.4 标签保持一致），下次发版时统一递增版本。
-
-### 新增
-- **Rust 原生桌面端**（`native/`）：`haoyue-core`（纯算法 crate）+ `haoyue-app`（egui/eframe 0.32 界面与 Windows 平台能力），
-  单一 `haoyue-toolbox.exe`，无 Chromium / Node 依赖；六模块（照片 / 排版 / 批量 / 文档 / 压缩 / 系统）能力与 Electron 版对齐并补齐缺失项
-- 原生端额外能力：PDF 旋转 ±90°、设置备份与恢复、导出诊断日志、打开数据目录、添加打印机向导、批量打印行内逐张旋转
-- 文档工具：PDF 阅读器（后台逐页渲染、50–300% 缩放、键盘翻页 / ± / Home / End / Ctrl+滚轮）与文档打印队列
-  （勾选 / 上移下移 / 移除 / 全选、页码范围预取、列队或合并打印、打印机 / 份数 / 单双面）
-- 文档 OCR：图片与 PDF 逐页识别，中英 / 仅中文 / 英文，图像增强（对比度拉伸、锐化、纠偏），智能排版与纯文本模式，
-  运行中可取消，RapidOCR 版面还原；导出 TXT / DOCX / Excel；OCR 引擎按需下载安装（共用 `haoyue-ocr-engine-2.1.5.zip`）
-- 文档水印：文字 / 图片水印、字号、不透明度、颜色、九宫格定位与预览点击定位、平铺、0–360° 旋转，支持图片与 PDF 逐页重建，A4 预览
-- 文档转换增强：图片→PDF 合并 / 每张单独 / A4 适印与质量档，PDF→PNG/JPG 与页码范围，Word→PDF（调用本机 Word / WPS COM，支持 .doc/.docx）
-- PDF 拆分输出三选一：合并为 `{stem}-提取.pdf`、每页单独 `{stem}_第N页.pdf`、每 N 页 `{stem}_第a-b页.pdf`
-- 批量重命名：全部 / 照片 / 文档 / 自定义后缀筛选与自然排序、逐行自定义新文件名、同名跳过 / 重名冲突 / 名称无效 / 目标已存在状态、
-  两阶段临时名改名与失败恢复
-- 批量打印：纸张（A4/B5/A5/A3/Letter/4×6）、竖向 / 横向、边距、统一旋转 0/90/180/270°，以及行内逐张「旋转 90° / 重置」
-  （逐张角度优先于统一旋转，可一键清除）
-- 排版：「使用照片成品」取照片工具当前成品、纸张方向（竖 / 横）、0–15mm 安全边距、裁切线开关
-- 压缩工具：压缩等级预设、仅 7z 加密文件名、分卷、解压目标位置策略与覆盖策略、多选解压队列、压缩包内容列表浏览
-- 照片 / 批量列表缩略图列（缓存、仅前 300 行加载）；换底色 6 色块（含亮蓝 #2080FF）+ 自定义
-- **图片压缩「目标体积」模式**：原生端与 Electron 版图片压缩、批量「体积优化」新增按目标体积（20–20480 KB）压缩
-  - JPEG 在质量 30–95 间二分取最高达标质量，仍超标则按 0.85 倍等比缩小重试（最多 12 轮，长边不小于 64px）；
-    极端情况返回最小结果并标记「未达目标」；Electron 版逻辑位于 `js/compress.js`（`_test` 暴露纯逻辑并有单测）
-  - 原生核心 `haoyue-core::encode::encode_to_target`（支持 `max_edge` 预限制），带目标体积二分、自动缩尺与极限体积测试
-- **PDF 文字水印「保留文字层」模式**（原生端）：以矢量文字叠加到原 PDF，文字可选可搜索、体积增量小；
-  `haoyue-app/src/pdf_watermark.rs` + `ttf_subset.rs`（纯 Rust TrueType 解析与最小子集嵌入、ToUnicode 映射、
-  显示坐标与页面旋转换算）；缺系统字体或字体缺字时自动回退原栅格重建流程
-- **PDF 阅读器增强**（原生端）：页面缩略图侧栏（后台分批渲染、点击跳页）、「适应宽度」自动缩放（窗口 / 参数栏变化自动适配）
-- 窗口级统一拖放：按当前模块分派文件并显示类型提示
-- 系统工具：启动页设置（回首页 / 停留在上次模块）、默认打印机显示与系统打印设置入口、设置备份 / 恢复 / 清空、
-  诊断日志导出与打开数据目录；检查更新（`curl.exe` 请求 GitHub latest，匹配 `haoyue-toolbox-Setup-*.exe` 后下载并以 `/S` 安装）
+- 文档：`README.md`、`VENDOR.md`、`docs/native-rust.md` 重写为仅 Rust 原生端说明；删除 Electron 专属旧文档；
+  新增/更新 `docs/change-note-2026-12-23.md`；新增 `native/build-release.ps1` 与 `SHA256SUMS.txt`
 
 ### 修复
 - 压缩：ZIP 加密不再传入仅 7z 支持的 `-mhe`；解压未覆盖场景加 `-aos`
 - 排版：裁切线按 `show_cutlines` 实际绘制；缓存打印机列表避免逐帧枚举
-- 文档打印：改为输出到用户所选打印机（不再统一走系统默认打印）；合并模式经 `printing::print_images`、DOCX 走本机 Office COM；
+- 文档打印：输出到用户所选打印机（不再统一走系统默认打印）；合并模式经 `printing::print_images`、DOCX 走本机 Office COM；
   页码按文档真实页数过滤
 - 批量模块：默认文件后缀包含 gif；覆盖策略按界面勾选生效
+- **PDF 文字水印字体选择**：新增 `load_system_font_for(text)` 按水印文本字形覆盖依次挑选系统字体，避免在缺失中文字体的系统
+  （精简 / 英文 Windows、CI 运行器）误选 Arial 导致缺字失败；无可用字体或缺字时保持回退栅格模式
+- **本地打包校验和**：`SHA256SUMS.txt` 改用 LF 换行（原 PowerShell `Set-Content` 输出 CRLF，导致 GNU `sha256sum -c` 报找不到文件）
 
 ### 测试
-- 原生端：`haoyue-core` 72 项通过 / 1 项 ignored（真模型推理手动触发，含目标体积压缩 4 项新增断言）；`haoyue-app` 共 38 项，
-  常规环境 36 项通过 / 2 项 ignored（需本机 OCR 引擎 / Office）；受限沙箱内「状态查询不崩溃」因 `reg.exe` 策略被跳过；
-  新增 TrueType 子集化 2 项与 PDF 矢量水印（结构 + 渲染）断言；Electron 版 `tools/test-compress.cjs` 扩充至 41 项（随 `npm test` 执行）
-  新增归档列表解析、解压目标、排版方向 / 边距 / 旋转、水印、批量打印旋转、重命名规则、OCR 增强等回归断言
-- Electron 版：`npm test` 31 套件通过（未改动业务代码）
-- 发布版 GUI 截图复验：批量打印列表缩略图与行内逐张旋转、照片列表缩略图、文档打印按钮文案
-
-### 构建与发布
-- 新增 `native/build-release.ps1`：产物 `release-rust/haoyue-toolbox.exe`、`haoyue-toolbox-1.11.4-portable.zip`、
-  `haoyue-toolbox-Setup-1.11.4.exe`；补 UTF-8 BOM、显式检查原生命令退出码、自动探测 makensis（PATH → 官方安装目录 →
-  electron-builder 缓存）；`native/packaging/installer.nsi` 补 BOM
-- CI：`ci.yml` 新增 `rust` job（`cargo check --all-targets`、`haoyue-core` 单测、`haoyue-app` 应用层单测（跳过注册表探测用例）、`package.json` 与 `native/Cargo.toml` 版本一致）
-- 发布：`release.yml` 新增 `rust-windows` job（版本三方校验、核心测试、按需安装 NSIS、打包并上传 `haoyue-toolbox-*` 资产；
-  与 Electron job 并行时对 Release 并发创建做容错）
-- 仓库：`.gitignore` 排除 `release-rust/` 与 `native/target/`；`.gitattributes` 标注 `*.onnx binary` 与 `*.ps1` / `*.nsi` CRLF；
-  `package-lock.json` 根版本由 1.8.1 同步为 1.11.4
-
-### 文档
-- 新增 [docs/native-rust.md](docs/native-rust.md)（功能、工程结构、系统依赖、数据目录、与 Electron 版差异、构建测试、CI 与排查）
-- `README.md` 增加 Rust 原生桌面版章节、开发命令、发布流程、目录结构、技术要点与第三方许可
-- `docs/architecture-overview.md` 增补「十、Rust 原生桌面端（native/）」
-- `VENDOR.md` 登记原生端直接依赖与 `hivision_modnet.onnx` 模型
-
-### 兼容性
-- 原生端与 Electron 版安装包资产名分离（`haoyue-toolbox-*` / `haoyue-idphoto-*`），两类更新器各自匹配，可共存于同一 Release
-- 原生端用户数据位于 `%APPDATA%/浩玥工具箱`（`settings.json`、`logs/`、`ocr-engine/umi-ocr`），卸载不删除；
-  首次启动可从旧品牌目录「尊泓工具箱」迁移一次
-- 原生端仅支持 Windows 10/11 x64；无 Win7 兼容包与浏览器版；OCR 无 Tesseract 回退；PDF 渲染与 Word 相关功能依赖系统组件
+- 本地：`haoyue-core` 72 passed / 1 ignored（真模型推理手动触发）；`haoyue-app` 共 50 项，
+  常规运行 47 passed / 2 ignored（需本机 OCR 引擎 / Office）/ 1 filtered（受限沙箱跳过注册表探测用例）；
+  `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 通过
+- 发布：CI（run `51180755897`）全绿；发布工作流（run `51180766729`）成功上传 `Setup-2.0.0.exe`、`2.0.0-portable.zip` 与 `SHA256SUMS.txt`
+- 本地打包：`native/build-release.ps1` 生成便携包、NSIS 安装包与 `SHA256SUMS.txt`，`sha256sum -c` 三项通过
 
 ## [1.11.4] - 2026-11-27
 
