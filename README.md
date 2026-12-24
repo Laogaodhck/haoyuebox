@@ -10,7 +10,7 @@ OCR 使用 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取�
 首次使用时[按需下载](https://github.com/Laogaodhck/haoyuebox/releases/download/ocr-engine-2.1.5/haoyue-ocr-engine-2.1.5.zip)
 后离线运行，无内置 Tesseract 回退。
 
-当前版本：**[v2.0.1](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.1)**（2026-12-23）
+当前版本：**[v2.0.2](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.2)**（2026-12-24）
 
 ## 功能
 
@@ -21,22 +21,23 @@ OCR 使用 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取�
 | **批量工具** | 批量重命名（规则编号 + 逐行自定义名、全部 / 照片 / 文档 / 自定义后缀筛选、冲突与非法名状态、两阶段改名安全回退）· 去除水印 · 格式转换 · 体积优化（按质量 / 按目标体积）· 批量打印（A4/B5/A5/A3/Letter/4×6、方向、边距、统一旋转、行内逐张旋转 / 重置、缩略图） |
 | **文档工具** | 文字识别（RapidOCR-json：中英 / 仅中文 / 英文，图片与 PDF 逐页，智能排版 / 纯文本，对比度拉伸 + 锐化 + 纠偏增强，可取消，导出 TXT / DOCX / Excel）· PDF 工具（合并 / 拆分三种输出形式 / 压缩 / 旋转 ±90° / 提取指定页 / 导出文本 TXT）· 文档转换（图片→PDF 合并 / 单张 / A4 适印与质量；PDF→PNG/JPG；Word→PDF）· 文档水印（文字 / 图片、九宫格定位、平铺、0–360° 旋转，图片与 PDF 逐页，A4 预览；PDF 文字 / 图片水印支持「保留文字层」矢量叠加与字体子集嵌入）· PDF 阅读器（50–300% 缩放、适应宽度、页面缩略图侧栏、键盘翻页、Ctrl+滚轮）· 文档打印队列（勾选 / 排序 / 移除、页码范围、打印机 / 份数 / 单双面，列队或合并打印） |
 | **压缩工具** | 7z / ZIP 压缩（密码、加密文件名仅 7z、等级预设、分卷）· 16 种格式解压（覆盖策略、目标位置策略、多选解压队列）· 压缩包内容浏览 · 压缩包图标关联（HKCU 用户级，`.7z` / `.zip` → `archive.ico`，不改已有系统关联，可恢复） |
-| **系统工具** | 功能菜单 · 网络检测（端口连通性 + DNS 解析 + 本机网卡信息）· 打印机（默认打印机、添加打印机向导、系统打印设置、测试页）· 设置（深 / 浅 / 跟随系统主题、界面缩放、启动回首页、窗口位置与大小记忆、数据目录、导出诊断日志、备份 / 恢复 / 清空设置、检查更新与下载安装）· 软件卸载（已安装程序列表、搜索、卸载、打开安装目录）· 垃圾清理（临时文件等分类扫描、按修改时间过滤、清理） |
+| **系统工具** | 功能菜单 · 网络检测（端口连通性 + DNS 解析 + 本机网卡信息）· 打印机（默认打印机、添加打印机向导、系统打印设置、测试页）· 设置（深 / 浅 / 跟随系统主题、界面缩放（自动跟随屏幕 / 手动 90%–130%）、启动回首页、窗口位置与大小记忆、数据目录、导出诊断日志、备份 / 恢复 / 清空设置、检查更新与下载安装）· 软件卸载（已安装程序列表、搜索、卸载、打开安装目录）· 垃圾清理（临时文件等分类扫描、按修改时间过滤、清理） |
 
-通用交互：左侧可折叠导航、参数栏可拖拽调宽、窗口内统一拖放（按当前模块分派文件）、
+通用交互：按屏幕分辨率自动缩放界面（可选手动倍率）、按窗口尺寸自适应布局（窄窗自动折叠侧栏并压缩边距，
+参数栏宽度与首页卡片列数随宽度调整）、左侧可折叠导航、参数栏可拖拽调宽、窗口内统一拖放（按当前模块分派文件）、
 后台线程执行耗时任务并轮询结果（界面不阻塞）、单实例运行、窗口位置与大小记忆、统一 Toast 提示。
 
 ## 使用
 
 ### 安装与升级
 
-从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载（Windows 10/11 64 位），当前版本 **v2.0.1**：
+从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载（Windows 10/11 64 位），当前版本 **v2.0.2**：
 
-- [`haoyue-toolbox-Setup-2.0.1.exe`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.1/haoyue-toolbox-Setup-2.0.1.exe)：
+- [`haoyue-toolbox-Setup-2.0.2.exe`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.2/haoyue-toolbox-Setup-2.0.2.exe)：
   NSIS 安装版，可选安装目录、创建桌面快捷方式，装到 `%LOCALAPPDATA%\Programs\浩玥工具箱`（用户级，不写系统目录）
-- [`haoyue-toolbox-2.0.1-portable.zip`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.1/haoyue-toolbox-2.0.1-portable.zip)：
+- [`haoyue-toolbox-2.0.2-portable.zip`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.2/haoyue-toolbox-2.0.2-portable.zip)：
   免安装便携包（exe + `models/` + `bin/`）
-- [`SHA256SUMS.txt`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.1/SHA256SUMS.txt)：
+- [`SHA256SUMS.txt`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.2/SHA256SUMS.txt)：
   发布资产 SHA-256 校验和，下载后可执行 `sha256sum -c SHA256SUMS.txt` 校验完整性
 
 **应用内更新**：设置 → 检查更新，手动触发（联网仅发生在点击后），只匹配
@@ -71,7 +72,7 @@ OCR 引擎不打包进安装包，首次使用时按需获取：
 
 ```bash
 cargo check --manifest-path native/Cargo.toml --all-targets
-cargo test  --manifest-path native/Cargo.toml --workspace   # haoyue-core 72 项 + haoyue-app 50 项（部分需本机 OCR 引擎 / Office）
+cargo test  --manifest-path native/Cargo.toml --workspace   # haoyue-core 72 项 + haoyue-app 54 项（部分需本机 OCR 引擎 / Office）
 cargo run   --manifest-path native/Cargo.toml -p haoyue-app
 cargo build --release --manifest-path native/Cargo.toml -p haoyue-app
 powershell -ExecutionPolicy Bypass -File native/build-release.ps1   # → release-rust/（便携 zip + 安装包）

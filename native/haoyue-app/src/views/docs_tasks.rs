@@ -840,7 +840,7 @@ impl DocsView {
                     );
                     return;
                 }
-                let show_thumbs = self.read_show_thumbs;
+                let show_thumbs = self.read_show_thumbs && ui.available_width() >= 480.0;
                 let full_w = ui.available_width();
                 let thumb_w = 108.0;
                 let content_w = if show_thumbs {

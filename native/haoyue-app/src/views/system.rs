@@ -1090,27 +1090,41 @@ impl SystemView {
                     }
                 });
                 super::form_row(ui, p, "界面缩放", |ui| {
-                    let presets = [0.9f32, 1.0, 1.1, 1.2, 1.3];
-                    let current = presets
-                        .iter()
-                        .copied()
-                        .find(|v| (settings.ui_scale - v).abs() < 0.01)
-                        .unwrap_or(1.0);
+                    let auto_target = crate::responsive::auto_zoom_for_ctx(ctx).unwrap_or(1.0);
+                    let selected = if settings.ui_scale_auto {
+                        format!("自动（{:.2}×）", auto_target)
+                    } else {
+                        format!("{:.2}×", settings.ui_scale.clamp(0.8, 1.4))
+                    };
                     egui::ComboBox::from_id_salt("ui-scale")
-                        .width(96.0)
-                        .selected_text(format!("{:.2}×", current))
+                        .width(118.0)
+                        .selected_text(selected)
                         .show_ui(ui, |ui| {
-                            for v in presets {
-                                let label = format!("{:.2}×", v);
-                                let selected = (current - v).abs() < 0.01;
-                                if ui.selectable_label(selected, label).clicked() {
+                            if ui
+                                .selectable_label(settings.ui_scale_auto, "自动（跟随屏幕）")
+                                .clicked()
+                            {
+                                settings.ui_scale_auto = true;
+                                crate::responsive::apply_zoom(ctx, settings);
+                                settings.save();
+                            }
+                            for v in [0.9f32, 1.0, 1.1, 1.2, 1.3] {
+                                let is_cur =
+                                    !settings.ui_scale_auto && (settings.ui_scale - v).abs() < 0.01;
+                                if ui.selectable_label(is_cur, format!("{:.2}×", v)).clicked() {
+                                    settings.ui_scale_auto = false;
                                     settings.ui_scale = v;
-                                    ctx.set_zoom_factor(v);
+                                    crate::responsive::apply_zoom(ctx, settings);
                                     settings.save();
                                 }
                             }
                         });
                 });
+                super::hint(
+                    ui,
+                    p,
+                    "自动：按显示器分辨率与系统缩放调整界面比例；仍可手动选择固定倍率",
+                );
                 super::hint(
                     ui,
                     p,
@@ -1191,7 +1205,7 @@ impl SystemView {
                                 Ok(loaded) => {
                                     *settings = loaded;
                                     settings.save();
-                                    ctx.set_zoom_factor(settings.ui_scale.clamp(0.8, 1.4));
+                                    crate::responsive::apply_zoom(ctx, settings);
                                     self.log_note = format!("已从 {} 恢复设置", path.display());
                                     toast.show(ctx, ToastKind::Ok, "设置已恢复");
                                     theme_change = Some(settings.theme);
@@ -1221,7 +1235,7 @@ impl SystemView {
                         if super::icon_button(ui, p, "确认").clicked() {
                             *settings = Settings::default();
                             settings.save();
-                            ctx.set_zoom_factor(settings.ui_scale.clamp(0.8, 1.4));
+                            crate::responsive::apply_zoom(ctx, settings);
                             self.reset_confirm = false;
                             theme_change = Some(settings.theme);
                             toast.show(ctx, ToastKind::Ok, "设置已恢复默认");

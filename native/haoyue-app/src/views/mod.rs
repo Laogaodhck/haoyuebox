@@ -755,11 +755,16 @@ pub fn panel<R>(
     p: &Palette,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
+    let pad = if ui.available_width() < 760.0 || ui.available_height() < 620.0 {
+        12
+    } else {
+        18
+    };
     egui::Frame::new()
         .fill(p.panel)
         .stroke(egui::Stroke::new(1.0_f32, p.border))
         .corner_radius(12.0)
-        .inner_margin(egui::Margin::same(18))
+        .inner_margin(egui::Margin::same(pad))
         .show(ui, |ui| {
             // Frame 会继承父级布局（横向分栏里就是横向），这里统一改回纵向
             ui.vertical(|ui| {
@@ -772,14 +777,19 @@ pub fn panel<R>(
         })
 }
 
-/// 左参数栏容器：浅底卡片 + 固定宽度，内容超出高度时可纵向滚动。
+/// 最近一次参数栏实际绘制宽度（供拖拽手柄延续当前宽度，避免自适应收缩后拖动跳变）。
+const PANE_RENDERED_ID: &str = "haoyue.pane_rendered_width";
+
+/// 左参数栏容器：浅底卡片 + 自适应宽度，内容超出高度时可纵向滚动。
 pub fn pane<R>(
     ui: &mut egui::Ui,
     p: &Palette,
     width: f32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let w = if width <= 0.0 { 340.0 } else { width };
+    let w = crate::responsive::effective_pane_width(width, ui.available_width());
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new(PANE_RENDERED_ID), w));
     let view_h = (ui.available_height() - 28.0).max(120.0);
     egui::Frame::new()
         .fill(p.hover)
@@ -828,8 +838,14 @@ pub fn work<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -
 
 /// 分栏拖拽把手：宽 8px，悬停/拖动时高亮并改光标；返回 (是否改变宽度, 是否刚结束拖动)。
 pub fn pane_handle(ui: &mut egui::Ui, p: &Palette, width: &mut f32) -> (bool, bool) {
-    let total = ui.available_width();
-    let max_w = (total * 0.62).clamp(280.0, 560.0);
+    let remaining = ui.available_width();
+    // 当前这一帧实际绘制的参数栏宽度（已按窗口自适应钳制）
+    let rendered = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(egui::Id::new(PANE_RENDERED_ID)))
+        .unwrap_or(if *width <= 0.0 { 340.0 } else { *width });
+    let row_total = rendered + remaining;
+    // 分栏拖拽把手本身占 8px
     let (rect, resp) =
         ui.allocate_exact_size(egui::vec2(8.0, ui.available_height()), egui::Sense::drag());
     if resp.hovered() || resp.dragged() {
@@ -844,11 +860,14 @@ pub fn pane_handle(ui: &mut egui::Ui, p: &Palette, width: &mut f32) -> (bool, bo
     }
     let mut changed = false;
     if resp.dragged() {
-        let cur = if *width <= 0.0 { 340.0 } else { *width };
-        let next = (cur + resp.drag_delta().x).clamp(240.0, max_w);
+        let cur = rendered.clamp(216.0, 520.0);
+        let (min_w, max_w) = crate::responsive::pane_drag_bounds(row_total);
+        let next = (cur + resp.drag_delta().x).clamp(min_w, max_w);
         if (next - cur).abs() > 0.01 {
             *width = next;
             changed = true;
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::new(PANE_RENDERED_ID), next));
         }
     }
     (changed, resp.drag_stopped())

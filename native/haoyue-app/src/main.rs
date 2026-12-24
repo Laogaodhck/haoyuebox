@@ -15,6 +15,7 @@ mod pdf;
 mod pdf_render;
 mod pdf_watermark;
 mod printing;
+mod responsive;
 mod single_instance;
 mod state;
 mod sysutil;

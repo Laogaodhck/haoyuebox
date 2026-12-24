@@ -16,6 +16,7 @@ impl HomeView {
             let content_w = avail.min(1000.0);
             let pad = ((avail - content_w) * 0.5).max(0.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(pad);
                 ui.vertical(|ui| {
                     ui.set_width(content_w);
@@ -155,9 +156,9 @@ impl HomeView {
             ),
         ];
         let avail = ui.available_width();
-        let cols = if avail >= 760.0 {
+        let cols = if avail >= 840.0 {
             3
-        } else if avail >= 500.0 {
+        } else if avail >= 520.0 {
             2
         } else {
             1
@@ -167,11 +168,14 @@ impl HomeView {
 
         for row in cards.chunks(cols) {
             ui.horizontal(|ui| {
-                for (badge, title, desc, target) in row {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                for (idx, (badge, title, desc, target)) in row.iter().enumerate() {
                     if super::module_card(ui, p, badge, title, desc, card_w).clicked() {
                         *module = *target;
                     }
-                    ui.add_space(gap);
+                    if idx + 1 < row.len() {
+                        ui.add_space(gap);
+                    }
                 }
             });
             ui.add_space(gap);

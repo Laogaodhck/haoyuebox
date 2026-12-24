@@ -157,7 +157,11 @@ pub struct HaoyueApp {
     /// 上一帧侧栏矩形：折叠态下用于判断指针是否移入以临时展开。
     nav_rect: Option<egui::Rect>,
     /// 首帧是否已完成「窗口不超出屏幕」的自适应。
-    sized: bool,
+    startup_sized: bool,
+    /// 运行中显示器分辨率 / DPI 变化后，是否需要重新把窗口收回屏幕。
+    refit_window: bool,
+    /// 上次记录的显示器逻辑分辨率（物理像素 / 系统缩放，不含应用缩放）。
+    monitor_logical: Option<[f32; 2]>,
     /// 最近一次拖动参数栏宽度的时间（用于防抖落盘）。
     pane_changed_at: f64,
     /// 当前实际使用的主题是否为深色（跟随系统时由系统决定）。
@@ -176,8 +180,10 @@ impl HaoyueApp {
         let dark = theme::resolve_dark(settings.theme);
         let palette = if dark { theme::DARK } else { theme::LIGHT };
         theme::apply(&cc.egui_ctx, dark);
-        cc.egui_ctx
-            .set_zoom_factor(settings.ui_scale.clamp(0.8, 1.4));
+        if !settings.ui_scale_auto {
+            cc.egui_ctx
+                .set_zoom_factor(settings.ui_scale.clamp(0.8, 1.4));
+        }
         crate::diag::log(
             "start",
             &format!("Rust 桌面端启动 v{}", env!("CARGO_PKG_VERSION")),
@@ -214,7 +220,9 @@ impl HaoyueApp {
             archive: Default::default(),
             system: Default::default(),
             nav_rect: None,
-            sized: false,
+            startup_sized: false,
+            refit_window: false,
+            monitor_logical: None,
             pane_changed_at: 0.0,
             current_dark: dark,
             theme_poll_at: 0.0,
@@ -276,29 +284,100 @@ impl HaoyueApp {
         self.apply_theme(ctx, theme);
     }
 
-    /// 左侧主导航：可折叠为仅徽章的窄条，鼠标移入时临时展开。
-    fn side_nav(&mut self, ctx: &egui::Context) {
+    /// 视口自适应：按显示器逻辑分辨率自动选择界面缩放；启动或分辨率变化时把窗口收进屏幕。
+    fn adapt_viewport(&mut self, ctx: &egui::Context) {
+        let zoom_now = ctx.zoom_factor();
+        let Some(mon) = ctx.input(|i| i.viewport().monitor_size) else {
+            self.startup_sized = true;
+            self.refit_window = false;
+            return;
+        };
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        // mon 是当前缩放下的 egui 点；乘回 zoom 得到与系统缩放/应用缩放无关的逻辑分辨率
+        let logical = [mon.x * zoom_now, mon.y * zoom_now];
+        let target = if self.settings.ui_scale_auto {
+            crate::responsive::auto_zoom(logical[0], logical[1])
+        } else {
+            self.settings.ui_scale.clamp(0.8, 1.4)
+        };
+        if (zoom_now - target).abs() > 0.005 {
+            ctx.set_zoom_factor(target);
+            ctx.request_repaint();
+            // 等新缩放生效后再按新的 egui 点适配布局与窗口尺寸
+            return;
+        }
+
+        let changed_monitor = match self.monitor_logical {
+            Some(prev) => (prev[0] - logical[0]).abs() > 2.0 || (prev[1] - logical[1]).abs() > 2.0,
+            None => true,
+        };
+        if changed_monitor {
+            self.monitor_logical = Some(logical);
+            if self.startup_sized {
+                self.refit_window = true;
+            }
+        }
+        if maximized {
+            self.startup_sized = true;
+            self.refit_window = false;
+            return;
+        }
+        if self.startup_sized && !self.refit_window {
+            return;
+        }
+
+        let inner_now = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
+        let desired = if !self.startup_sized {
+            // 首次启动：优先恢复上次逻辑尺寸；无记录时按屏幕比例给默认尺寸
+            match self.settings.window_size {
+                Some([w, h]) => egui::vec2(w / zoom_now, h / zoom_now),
+                None => crate::responsive::default_window_size(mon),
+            }
+        } else {
+            // 运行中分辨率变化：以当前尺寸为基准，只做上限收缩
+            inner_now.unwrap_or_else(|| crate::responsive::default_window_size(mon))
+        };
+        let fit = crate::responsive::fit_window_size(desired, mon);
+        if let Some(cur) = inner_now {
+            if (cur.x - fit.x).abs() > 1.0 || (cur.y - fit.y).abs() > 1.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(fit));
+            }
+        }
+        self.startup_sized = true;
+        self.refit_window = false;
+    }
+
+    /// 左侧主导航：可折叠为仅徽章的窄条，鼠标移入时临时展开；
+    /// 窄窗口（compact）自动折叠且不响应悬停展开，避免挤占内容区。
+    fn side_nav(&mut self, ctx: &egui::Context, layout: crate::responsive::Layout) {
         let p = self.palette;
-        let base_collapsed = self.settings.nav_collapsed;
-        let hovering = match self.nav_rect {
-            Some(r) => ctx.input(|i| {
-                i.pointer
-                    .hover_pos()
-                    .map(|pos| r.contains(pos))
-                    .unwrap_or(false)
-            }),
-            None => false,
+        let base_collapsed = layout.nav_collapsed(self.settings.nav_collapsed);
+        let hovering = if layout.compact {
+            false
+        } else {
+            match self.nav_rect {
+                Some(r) => ctx.input(|i| {
+                    i.pointer
+                        .hover_pos()
+                        .map(|pos| r.contains(pos))
+                        .unwrap_or(false)
+                }),
+                None => false,
+            }
         };
         // 折叠态下悬停临时展开，移出后自动收起
         let collapsed = base_collapsed && !hovering;
-        let width = if collapsed { 66.0 } else { 206.0 };
+        let width = layout.nav_width(collapsed);
         let resp = egui::SidePanel::left("nav")
             .exact_width(width)
             .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(if collapsed { 8 } else { 12 }, 14))
+                    .inner_margin(egui::Margin::symmetric(
+                        if collapsed { 6 } else { 12 },
+                        if layout.short { 8 } else { 14 },
+                    ))
                     .stroke(egui::Stroke::new(1.0_f32, p.border)),
             )
             .show(ctx, |ui| {
@@ -339,8 +418,8 @@ impl HaoyueApp {
         self.nav_rect = Some(resp.response.rect);
     }
 
-    /// 顶部条：品牌 + 当前模块 + 主题切换。
-    fn top_bar(&mut self, ctx: &egui::Context) {
+    /// 顶部条：品牌 + 当前模块 + 主题切换（窄窗隐藏副标题与署名）。
+    fn top_bar(&mut self, ctx: &egui::Context, layout: crate::responsive::Layout) {
         let p = self.palette;
         let current = NAV
             .iter()
@@ -351,15 +430,19 @@ impl HaoyueApp {
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(18, 10))
+                    .inner_margin(layout.topbar_margin())
                     .stroke(egui::Stroke::new(1.0_f32, p.border)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let collapse_label = if self.settings.nav_collapsed {
-                        "»"
+                    let collapsed_view = layout.compact || self.settings.nav_collapsed;
+                    let collapse_label = if collapsed_view { "»" } else { "«" };
+                    let tip = if layout.compact {
+                        "窗口较窄时自动折叠功能模块栏（加宽窗口后恢复）"
+                    } else if self.settings.nav_collapsed {
+                        "展开功能模块栏"
                     } else {
-                        "«"
+                        "折叠功能模块栏"
                     };
                     if ui
                         .add(
@@ -370,12 +453,9 @@ impl HaoyueApp {
                             )
                             .frame(false),
                         )
-                        .on_hover_text(if self.settings.nav_collapsed {
-                            "展开功能模块栏"
-                        } else {
-                            "折叠功能模块栏"
-                        })
+                        .on_hover_text(tip)
                         .clicked()
+                        && !layout.compact
                     {
                         self.settings.nav_collapsed = !self.settings.nav_collapsed;
                         self.settings.save();
@@ -399,11 +479,13 @@ impl HaoyueApp {
                                 .strong()
                                 .color(p.text),
                         );
-                        ui.label(
-                            egui::RichText::new("照片 · 排版 · 文档 · 压缩 · 本地离线")
-                                .size(theme::fs::TINY)
-                                .color(p.text_dim),
-                        );
+                        if layout.show_topbar_subtitle() {
+                            ui.label(
+                                egui::RichText::new("照片 · 排版 · 文档 · 压缩 · 本地离线")
+                                    .size(theme::fs::TINY)
+                                    .color(p.text_dim),
+                            );
+                        }
                     });
                     ui.add_space(10.0);
                     views::chip(ui, &p, current, p.accent);
@@ -421,12 +503,14 @@ impl HaoyueApp {
                             };
                             self.switch_theme(ctx, next);
                         }
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new("老高 · QQ 846193")
-                                .size(theme::fs::SMALL)
-                                .color(p.text_dim),
-                        );
+                        if layout.show_topbar_credit() {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("老高 · QQ 846193")
+                                    .size(theme::fs::SMALL)
+                                    .color(p.text_dim),
+                            );
+                        }
                     });
                 });
             });
@@ -557,21 +641,8 @@ impl HaoyueApp {
 
 impl eframe::App for HaoyueApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !self.sized {
-            self.sized = true;
-            // 小屏（如 1024×576）上把窗口收进屏幕内，避免标题栏被裁掉
-            let info = ctx.input(|i| (i.viewport().monitor_size, i.viewport().inner_rect));
-            if let (Some(mon), Some(inner)) = info {
-                let max = egui::vec2((mon.x - 60.0).max(880.0), (mon.y - 60.0).max(540.0));
-                let size = inner.size();
-                if size.x > max.x || size.y > max.y {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                        size.x.min(max.x),
-                        size.y.min(max.y),
-                    )));
-                }
-            }
-        }
+        self.adapt_viewport(ctx);
+        let layout = crate::responsive::Layout::current(ctx);
         let now = ctx.input(|i| i.time);
         // 跟随系统主题：定时轮询 Windows 个性化设置
         if self.settings.theme == ThemeMode::FollowSystem {
@@ -586,22 +657,23 @@ impl eframe::App for HaoyueApp {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(1600));
         }
-        // 窗口尺寸/位置记忆（防抖落盘）
+        // 窗口尺寸/位置记忆（防抖落盘；保存为与界面缩放无关的窗口逻辑点）
         if now >= self.win_poll_at {
             self.win_poll_at = now + 0.75;
             let (inner, outer, maximized) = ctx.input(|i| {
                 let vp = i.viewport();
                 (vp.inner_rect, vp.outer_rect, vp.maximized.unwrap_or(false))
             });
+            let zoom = ctx.zoom_factor();
             let mut changed = false;
             if maximized != self.settings.window_maximized {
                 self.settings.window_maximized = maximized;
                 changed = true;
             }
-            if !maximized {
+            if !maximized && self.startup_sized {
                 if let Some(rect) = inner {
-                    let w = rect.width().round();
-                    let h = rect.height().round();
+                    let w = (rect.width() * zoom).round();
+                    let h = (rect.height() * zoom).round();
                     if w >= 400.0 && h >= 300.0 {
                         let differs = match self.settings.window_size {
                             Some([ow, oh]) => (ow - w).abs() > 1.0 || (oh - h).abs() > 1.0,
@@ -614,8 +686,8 @@ impl eframe::App for HaoyueApp {
                     }
                 }
                 if let Some(rect) = outer {
-                    let x = rect.min.x.round();
-                    let y = rect.min.y.round();
+                    let x = (rect.min.x * zoom).round();
+                    let y = (rect.min.y * zoom).round();
                     if (-10000.0..=20000.0).contains(&x) && (-10000.0..=20000.0).contains(&y) {
                         let differs = match self.settings.window_pos {
                             Some([ox, oy]) => (ox - x).abs() > 1.0 || (oy - y).abs() > 1.0,
@@ -637,15 +709,15 @@ impl eframe::App for HaoyueApp {
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(750));
         }
-        self.top_bar(ctx);
-        self.side_nav(ctx);
+        self.top_bar(ctx, layout);
+        self.side_nav(ctx, layout);
         self.handle_drops(ctx);
 
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(self.palette.bg)
-                    .inner_margin(egui::Margin::symmetric(20, 16)),
+                    .inner_margin(layout.central_margin()),
             )
             .show(ctx, |ui| {
                 let p = self.palette;

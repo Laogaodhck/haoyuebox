@@ -35,6 +35,11 @@ fn missing_schema_version() -> u32 {
     0
 }
 
+/// 缺省布尔开关默认开启（用于 `ui_scale_auto` 等）。
+fn default_true() -> bool {
+    true
+}
+
 /// 用户设置。字段缺省时按默认值补齐（旧版本配置向前兼容）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,8 +64,11 @@ pub struct Settings {
     pub nav_collapsed: bool,
     /// 各模块左参数栏宽度（可拖拽，像素；0 表示使用各视图默认值）
     pub pane_width: f32,
-    /// 界面缩放倍率（0.8–1.4）
+    /// 界面缩放倍率（0.8–1.4；自动模式下作为手动回退值）
     pub ui_scale: f32,
+    /// 是否按显示器分辨率自动选择界面缩放（默认开启）
+    #[serde(default = "default_true")]
+    pub ui_scale_auto: bool,
     /// 上次窗口内容尺寸
     pub window_size: Option<[f32; 2]>,
     /// 上次窗口左上角位置
@@ -83,6 +91,7 @@ impl Default for Settings {
             nav_collapsed: false,
             pane_width: 0.0,
             ui_scale: 1.0,
+            ui_scale_auto: true,
             window_size: None,
             window_pos: None,
             window_maximized: false,
@@ -138,7 +147,7 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()>
 }
 
 /// 当前设置结构版本（新增/变更字段时递增，并在 [`migrate`] 追加迁移步骤）。
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// 将旧版本设置迁移到当前版本；返回（迁移后设置, 是否发生迁移）。
 pub fn migrate(mut s: Settings) -> (Settings, bool) {
@@ -179,6 +188,21 @@ pub fn migrate(mut s: Settings) -> (Settings, bool) {
             }
         }
         s.schema_version = 2;
+    }
+    // v2 -> v3：新增界面缩放自动模式；窗口几何由 egui 点换算为与本机 DPI 无关的逻辑点
+    if s.schema_version < 3 {
+        let z = s.ui_scale.clamp(0.8, 1.4);
+        if (z - 1.0).abs() > 0.001 {
+            if let Some([w, h]) = s.window_size {
+                s.window_size = Some([(w * z).round(), (h * z).round()]);
+            }
+            if let Some([x, y]) = s.window_pos {
+                s.window_pos = Some([(x * z).round(), (y * z).round()]);
+            }
+        }
+        // 旧版默认 1.0 视为未手动设置缩放，升级后启用自动适配；显式改过缩放的保留手动值
+        s.ui_scale_auto = (s.ui_scale - 1.0).abs() < 0.001;
+        s.schema_version = 3;
     }
     (s, true)
 }
@@ -344,6 +368,29 @@ mod tests {
         assert_eq!(s.ui_scale, 1.0);
         assert!(s.window_size.is_none());
         assert!(s.window_pos.is_none());
+        assert!(s.ui_scale_auto);
+    }
+
+    #[test]
+    fn 自动缩放迁移与窗口几何换算() {
+        // v2 手动缩放 1.2 + 旧窗口尺寸（egui 点）→ 逻辑点放大 1.2 倍，保持手动模式
+        let raw: Settings = serde_json::from_str(
+            r#"{"schema_version":2,"ui_scale":1.2,"window_size":[1000,700],"window_pos":[100,50]}"#,
+        )
+        .unwrap();
+        let (s, migrated) = migrate(raw);
+        assert!(migrated);
+        assert_eq!(s.schema_version, 3);
+        assert!(!s.ui_scale_auto);
+        assert_eq!(s.ui_scale, 1.2);
+        assert_eq!(s.window_size, Some([1200.0, 840.0]));
+        assert_eq!(s.window_pos, Some([120.0, 60.0]));
+
+        // v2 默认 1.0 → 升级后启用自动缩放
+        let raw: Settings = serde_json::from_str(r#"{"schema_version":2,"ui_scale":1.0}"#).unwrap();
+        let (s, _) = migrate(raw);
+        assert!(s.ui_scale_auto);
+        assert_eq!(s.schema_version, 3);
     }
 
     #[test]
