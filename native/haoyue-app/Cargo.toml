@@ -11,7 +11,7 @@ name = "haoyue-toolbox"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.32"
+eframe = "0.38"
 egui = "0.32"
 haoyue-core = { path = "../haoyue-core" }
 image = "0.25.10"
