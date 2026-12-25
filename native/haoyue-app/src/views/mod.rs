@@ -489,13 +489,28 @@ pub fn cell_dim(ui: &mut egui::Ui, p: &Palette, text: impl Into<String>) {
 /// 列表缩略图缓存：按路径懒加载（限边 72px），超过上限整体清空重载。
 const MAX_THUMBS: usize = 300;
 
-#[derive(Default)]
 pub struct Thumbs {
+    edge: u32,
     map: std::collections::HashMap<std::path::PathBuf, Option<egui::TextureHandle>>,
     next_id: u64,
 }
 
+impl Default for Thumbs {
+    fn default() -> Self {
+        Self::new(72)
+    }
+}
+
 impl Thumbs {
+    /// 指定缩略图最长边像素（默认 72，卡片式列表可用更大尺寸）。
+    pub fn new(edge: u32) -> Self {
+        Self {
+            edge: edge.max(16),
+            map: Default::default(),
+            next_id: 0,
+        }
+    }
+
     /// 列表前 `MAX_THUMBS` 行才加载缩略图，避免超大目录首帧批量解码卡顿。
     pub fn get_at(
         &mut self,
@@ -522,7 +537,7 @@ impl Thumbs {
         }
         let handle = match haoyue_core::encode::load(path) {
             Ok(img) => {
-                let small = haoyue_core::encode::limit_edge(&img, 72);
+                let small = haoyue_core::encode::limit_edge(&img, self.edge);
                 let ci = egui::ColorImage::from_rgba_unmultiplied(
                     [small.width() as usize, small.height() as usize],
                     small.as_raw(),

@@ -11,9 +11,16 @@ use haoyue_core::specs;
 use image::{imageops, Rgba, RgbaImage};
 
 use crate::app::{Toast, ToastKind};
-use crate::theme::{fs, Palette};
+use crate::theme::{fs, radius, Palette};
 
 pub const STEPS: &[&str] = &["选择模板", "导入照片", "预览导出", "打印"];
+
+/// 已导入照片卡片缩略图的最长边像素与卡片布局尺寸。
+const ITEM_THUMB_EDGE: u32 = 192;
+const ITEM_CARD_W: f32 = 178.0;
+const ITEM_CARD_PAD: f32 = 10.0;
+const ITEM_THUMB_H: f32 = 112.0;
+const ITEM_GAP: f32 = 12.0;
 
 /// 一张待排版照片。
 struct Item {
@@ -21,6 +28,8 @@ struct Item {
     name: String,
     count: u32,
     loaded: Option<RgbaImage>,
+    /// 内存来源照片（照片成品）的缩略图缓存；磁盘文件走共享 `Thumbs` 缓存。
+    thumb: Option<egui::TextureHandle>,
 }
 
 impl Item {
@@ -45,6 +54,9 @@ pub struct SheetView {
     cutlines: bool,
     default_count: u32,
     items: Vec<Item>,
+    /// 已导入照片的缩略图缓存（磁盘文件）。
+    thumbs: super::Thumbs,
+    next_thumb_id: u64,
     page: usize,
     preview: Option<RgbaImage>,
     tex: Option<egui::TextureHandle>,
@@ -69,6 +81,8 @@ impl Default for SheetView {
             cutlines: true,
             default_count: 1,
             items: Vec::new(),
+            thumbs: super::Thumbs::new(ITEM_THUMB_EDGE),
+            next_thumb_id: 0,
             page: 0,
             preview: None,
             tex: None,
@@ -110,6 +124,7 @@ impl SheetView {
             name: clean,
             count: self.default_count,
             loaded: Some(img),
+            thumb: None,
         });
         self.dirty = true;
         self.tex = None;
@@ -141,6 +156,7 @@ impl SheetView {
                 name,
                 count: self.default_count,
                 loaded: None,
+                thumb: None,
             });
             n += 1;
         }
@@ -367,6 +383,30 @@ impl SheetView {
         super::hint(ui, p, "导出按 300DPI 注入物理分辨率，可直接送印");
     }
 
+    /// 已导入照片缩略图：磁盘文件走共享缓存，内存照片（照片成品）现场生成并缓存在条目上。
+    fn item_thumb(&mut self, ctx: &egui::Context, idx: usize) -> Option<egui::TextureHandle> {
+        let item = &self.items[idx];
+        if !item.path.as_os_str().is_empty() {
+            return self.thumbs.get_at(ctx, &item.path, idx);
+        }
+        if let Some(tex) = &item.thumb {
+            return Some(tex.clone());
+        }
+        let small = encode::limit_edge(item.loaded.as_ref()?, ITEM_THUMB_EDGE);
+        let ci = egui::ColorImage::from_rgba_unmultiplied(
+            [small.width() as usize, small.height() as usize],
+            small.as_raw(),
+        );
+        self.next_thumb_id += 1;
+        let tex = ctx.load_texture(
+            format!("sheet-item-{}", self.next_thumb_id),
+            ci,
+            egui::TextureOptions::LINEAR,
+        );
+        self.items[idx].thumb = Some(tex.clone());
+        Some(tex)
+    }
+
     fn ui_import(
         &mut self,
         ui: &mut egui::Ui,
@@ -394,6 +434,7 @@ impl SheetView {
                                 name,
                                 count: self.default_count,
                                 loaded: None,
+                                thumb: None,
                             });
                         }
                         self.dirty = true;
@@ -406,6 +447,7 @@ impl SheetView {
                 }
                 if super::icon_button(ui, p, "清空已导入").clicked() {
                     self.items.clear();
+                    self.thumbs.clear();
                     self.preview = None;
                     self.tex = None;
                     self.dirty = true;
@@ -455,32 +497,102 @@ impl SheetView {
                     super::empty_state(ui, p, "还没有照片", "先在左侧选择要排版的照片");
                     return;
                 }
+                let avail_w = ui.available_width();
+                let cols =
+                    (((avail_w + ITEM_GAP) / (ITEM_CARD_W + ITEM_GAP)).floor() as usize).max(1);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        super::table(
-                            ui,
-                            p,
-                            &["序号", "文件名", "份数", "操作"],
-                            self.items.len(),
-                            |ui, idx| {
-                                super::cell_dim(ui, p, format!("{:02}", idx + 1));
-                                super::cell(ui, p, super::elide(&self.items[idx].name, 32));
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut self.items[idx].count)
-                                            .range(1..=99),
-                                    )
-                                    .changed()
-                                {
-                                    self.dirty = true;
-                                    self.tex = None;
+                        ui.spacing_mut().item_spacing.x = ITEM_GAP;
+                        for row_start in (0..self.items.len()).step_by(cols) {
+                            ui.horizontal(|ui| {
+                                for idx in row_start..(row_start + cols).min(self.items.len()) {
+                                    let tex = self.item_thumb(ctx, idx);
+                                    let name = self.items[idx].name.clone();
+                                    let mut count = self.items[idx].count;
+                                    let mut changed = false;
+                                    let inner_w = ITEM_CARD_W - ITEM_CARD_PAD * 2.0;
+                                    egui::Frame::new()
+                                        .fill(p.hover)
+                                        .stroke(egui::Stroke::new(1.0_f32, p.border))
+                                        .corner_radius(egui::CornerRadius::same(radius::MD))
+                                        .inner_margin(egui::Margin::same(ITEM_CARD_PAD as i8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(inner_w);
+                                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                                            ui.vertical(|ui| {
+                                                ui.set_width(inner_w);
+                                                item_thumb_image(
+                                                    ui,
+                                                    p,
+                                                    tex.as_ref(),
+                                                    egui::vec2(inner_w, ITEM_THUMB_H),
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "{:02}",
+                                                            idx + 1
+                                                        ))
+                                                        .size(fs::SMALL)
+                                                        .strong()
+                                                        .color(p.accent),
+                                                    );
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(&name)
+                                                                .size(fs::SMALL)
+                                                                .color(p.text),
+                                                        )
+                                                        .truncate(),
+                                                    )
+                                                    .on_hover_text(&name);
+                                                });
+                                                ui.add_space(2.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("份数")
+                                                            .size(fs::SMALL)
+                                                            .color(p.text_dim),
+                                                    );
+                                                    if ui
+                                                        .add(
+                                                            egui::DragValue::new(&mut count)
+                                                                .range(1..=99),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        changed = true;
+                                                    }
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if super::icon_button(ui, p, "移除")
+                                                                .clicked()
+                                                            {
+                                                                remove = Some(idx);
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                            });
+                                        });
+                                    if changed {
+                                        if let Some(item) = self.items.get_mut(idx) {
+                                            item.count = count;
+                                        }
+                                        self.dirty = true;
+                                        self.tex = None;
+                                    }
                                 }
-                                if super::icon_button(ui, p, "移除").clicked() {
-                                    remove = Some(idx);
-                                }
-                            },
-                        );
+                            });
+                            if row_start + cols < self.items.len() {
+                                ui.add_space(ITEM_GAP);
+                            }
+                        }
                     });
             });
         });
@@ -842,6 +954,50 @@ impl SheetView {
                 super::hint(ui, p, "按相纸实际尺寸打印（六寸 102×152mm），不做任何缩放");
             });
         });
+    }
+}
+
+/// 卡片缩略图：固定尺寸画布内等比居中显示，无缩略图时显示占位文字。
+fn item_thumb_image(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    tex: Option<&egui::TextureHandle>,
+    size: egui::Vec2,
+) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, egui::CornerRadius::same(radius::SM), p.canvas);
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(radius::SM),
+        egui::Stroke::new(1.0_f32, p.border),
+        egui::StrokeKind::Inside,
+    );
+    match tex {
+        Some(t) => {
+            let sz = t.size_vec2();
+            if sz.x > 0.0 && sz.y > 0.0 {
+                let inner = rect.shrink(4.0);
+                let scale = (inner.width() / sz.x).min(inner.height() / sz.y);
+                let draw = egui::vec2(sz.x * scale, sz.y * scale);
+                let r = egui::Rect::from_center_size(rect.center(), draw);
+                painter.image(
+                    t.id(),
+                    r,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            }
+        }
+        None => {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "无预览",
+                egui::FontId::proportional(fs::SMALL),
+                p.text_dim,
+            );
+        }
     }
 }
 

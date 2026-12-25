@@ -10,14 +10,14 @@ OCR 使用 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取�
 首次使用时[按需下载](https://github.com/Laogaodhck/haoyuebox/releases/download/ocr-engine-2.1.5/haoyue-ocr-engine-2.1.5.zip)
 后离线运行，无内置 Tesseract 回退。
 
-当前版本：**[v2.0.2](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.2)**（2026-12-24）
+当前版本：**[v2.0.3](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.3)**（2026-12-25）
 
 ## 功能
 
 | 模块 | 能力 |
 | --- | --- |
 | **照片工具** | 证照生成：AI 抠图换底（MODNet）、笔刷修补 / 擦除、白 / 蓝 / 亮蓝 / 红 / 深蓝 / 灰 6 底色 + 自定义、8 种证件规格、300DPI 导出与六寸排版打印 · 图片转换（JPG/PNG/WebP）· 图片压缩（按质量 / 按目标体积）· 图片合成（拼接 / 网格） |
-| **排版工具** | 4 步批量排版：模板 → 导入照片 → 预览导出 → 打印；5 种相纸（六寸 / A4 / B5 / A5 / A3）、竖向 / 横向、0–15mm 安全边距、裁切线开关、每张份数（1–99，导入后逐张可调）、一版放不下自动分页；可从照片工具取当前成品 |
+| **排版工具** | 4 步批量排版：模板 → 导入照片 → 预览导出 → 打印；5 种相纸（六寸 / A4 / B5 / A5 / A3）、竖向 / 横向、0–15mm 安全边距、裁切线开关、每张份数（1–99，导入后逐张可调）、已导入照片以缩略图卡片展示、一版放不下自动分页；可从照片工具取当前成品 |
 | **批量工具** | 批量重命名（规则编号 + 逐行自定义名、全部 / 照片 / 文档 / 自定义后缀筛选、冲突与非法名状态、两阶段改名安全回退）· 去除水印 · 格式转换 · 体积优化（按质量 / 按目标体积）· 批量打印（A4/B5/A5/A3/Letter/4×6、方向、边距、统一旋转、行内逐张旋转 / 重置、缩略图） |
 | **文档工具** | 文字识别（RapidOCR-json：中英 / 仅中文 / 英文，图片与 PDF 逐页，智能排版 / 纯文本，对比度拉伸 + 锐化 + 纠偏增强，可取消，导出 TXT / DOCX / Excel）· PDF 工具（合并 / 拆分三种输出形式 / 压缩 / 旋转 ±90° / 提取指定页 / 导出文本 TXT）· 文档转换（图片→PDF 合并 / 单张 / A4 适印与质量；PDF→PNG/JPG；Word→PDF）· 文档水印（文字 / 图片、九宫格定位、平铺、0–360° 旋转，图片与 PDF 逐页，A4 预览；PDF 文字 / 图片水印支持「保留文字层」矢量叠加与字体子集嵌入）· PDF 阅读器（50–300% 缩放、适应宽度、页面缩略图侧栏、键盘翻页、Ctrl+滚轮）· 文档打印队列（勾选 / 排序 / 移除、页码范围、打印机 / 份数 / 单双面，列队或合并打印） |
 | **压缩工具** | 7z / ZIP 压缩（密码、加密文件名仅 7z、等级预设、分卷）· 16 种格式解压（覆盖策略、目标位置策略、多选解压队列）· 压缩包内容浏览 · 压缩包图标关联（HKCU 用户级，`.7z` / `.zip` → `archive.ico`，不改已有系统关联，可恢复） |
@@ -31,13 +31,13 @@ OCR 使用 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取�
 
 ### 安装与升级
 
-从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载（Windows 10/11 64 位），当前版本 **v2.0.2**：
+从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载（Windows 10/11 64 位），当前版本 **v2.0.3**：
 
-- [`haoyue-toolbox-Setup-2.0.2.exe`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.2/haoyue-toolbox-Setup-2.0.2.exe)：
+- [`haoyue-toolbox-Setup-2.0.3.exe`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.3/haoyue-toolbox-Setup-2.0.3.exe)：
   NSIS 安装版，可选安装目录、创建桌面快捷方式，装到 `%LOCALAPPDATA%\Programs\浩玥工具箱`（用户级，不写系统目录）
-- [`haoyue-toolbox-2.0.2-portable.zip`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.2/haoyue-toolbox-2.0.2-portable.zip)：
+- [`haoyue-toolbox-2.0.3-portable.zip`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.3/haoyue-toolbox-2.0.3-portable.zip)：
   免安装便携包（exe + `models/` + `bin/`）
-- [`SHA256SUMS.txt`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.2/SHA256SUMS.txt)：
+- [`SHA256SUMS.txt`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.3/SHA256SUMS.txt)：
   发布资产 SHA-256 校验和，下载后可执行 `sha256sum -c SHA256SUMS.txt` 校验完整性
 
 **应用内更新**：设置 → 检查更新，手动触发（联网仅发生在点击后），只匹配
