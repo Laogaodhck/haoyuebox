@@ -1,6 +1,6 @@
 # Rust 原生桌面端（native/）
 
-> 版本：[2.0.3](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.3) · 平台：Windows 10/11 x64 · 许可：MIT
+> 版本：[2.0.4](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.4) · 平台：Windows 10/11 x64 · 许可：MIT
 
 `native/` 是浩玥工具箱的完整桌面实现：**Rust + egui/eframe 0.32**，用单一 exe 承载界面与算法，
 不依赖 Chromium、Node 或 WebView。所有照片、文档处理均在本机完成，不调用任何后端服务；
@@ -32,7 +32,7 @@
 
 ```
 native/
-├── Cargo.toml / Cargo.lock     # workspace：haoyue-core + haoyue-app（版本 2.0.3）
+├── Cargo.toml / Cargo.lock     # workspace：haoyue-core + haoyue-app（版本 2.0.4）
 ├── haoyue-core/                # 纯算法核心（无 UI、可脱离窗口单测）
 │   └── src/
 │       ├── specs.rs            # 证件规格模板（8 种）
@@ -125,8 +125,8 @@ cargo build --release --manifest-path native/Cargo.toml -p haoyue-app
 powershell -ExecutionPolicy Bypass -File native/build-release.ps1
 ```
 
-- 测试规模：`haoyue-core` 72 项（另 1 项真模型推理标记 ignored）；`haoyue-app` 54 项
-  （51 通过 + 2 项需本机 OCR 引擎 / Office 的 ignored；其中「状态查询不崩溃」会调用 `reg.exe`，
+- 测试规模：`haoyue-core` 72 项（另 1 项真模型推理标记 ignored）；`haoyue-app` 55 项
+  （52 通过 + 2 项需本机 OCR 引擎 / Office 的 ignored；其中「状态查询不崩溃」会调用 `reg.exe`，
   在限制注册表访问的沙箱内会被拦截，属环境限制）。
 - CI 运行 `haoyue-app` 应用层单测（跳过依赖本机环境的「状态查询不崩溃」用例）。
 - 打包脚本 `native/build-release.ps1` 产物：
@@ -155,6 +155,8 @@ powershell -ExecutionPolicy Bypass -File native/build-release.ps1
 
 - **提示未找到 7z.exe**：安装包/便携包缺少 `bin/7z.exe`（开发树为 `native/bin/7z.exe`），重新打包或重新安装；安全软件误隔离时加信任。
 - **OCR 不可用**：文档工具 → 文字识别 → 下载 OCR 引擎（约 40 MB）；内网可用 `HAOYUE_OCR_ENGINE_URL` 指向自建镜像并预置 `HAOYUE_OCR_ENGINE_DIR`。
+  「OCR 引擎加载失败」时先看提示与诊断日志（`logs/app-*.log` 中 `[ocr] OCR 引擎握手失败` 记录退出码与引擎输出）；
+  引擎启动统一传相对模型路径 `--models=models`，避免中文安装目录导致 RapidOCR-json 崩溃。
 - **Word 转换 / 打印失败**：需本机安装 Microsoft Word 或 WPS Office。
 - **PDF 无法渲染**：需 Windows 10 及以上（依赖系统自带的 `Windows.Data.Pdf`）。
 - **界面异常**：设置 → 数据与维护 → 导出诊断日志（`%APPDATA%\浩玥工具箱\logs`），附给维护者排查。

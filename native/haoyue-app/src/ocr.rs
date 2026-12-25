@@ -82,6 +82,25 @@ fn engine_files_ok(dir: &std::path::Path) -> bool {
     NEEDED_FILES.iter().all(|rel| dir.join(rel).is_file())
 }
 
+/// 启动 RapidOCR-json 的参数列表。
+///
+/// **必须用相对路径**（配合 `current_dir` 设为引擎目录）：RapidOCR-json 1.1.0 在
+/// `--models` 传入含中文等非 ASCII 字符的绝对路径（如 `%LOCALAPPDATA%\Programs\浩玥工具箱\...`）
+/// 时会在初始化阶段直接崩溃退出（0xC0000409），表现为「OCR 引擎加载失败」。
+fn start_args(rec: &str, keys: &str, threads: usize) -> Vec<String> {
+    vec![
+        "--models=models".to_owned(),
+        format!("--det={DET}"),
+        format!("--cls={CLS}"),
+        format!("--rec={rec}"),
+        format!("--keys={keys}"),
+        "--ensureAscii=1".to_owned(),
+        format!("--numThread={threads}"),
+        "--maxSideLen=4096".to_owned(),
+        "--doAngle=1".to_owned(),
+    ]
+}
+
 /// 当前是否已有可用的下载版引擎（供界面提示「已就绪」用）。
 pub fn downloaded_available() -> bool {
     engine_files_ok(&downloaded_engine_dir())
@@ -466,25 +485,23 @@ impl Ocr {
         } else {
             ("rec_ch_PP-OCRv4_infer.onnx", "dict_chinese.txt")
         };
+        // 启动前先确认本语言所需模型文件齐全，缺文件时给出明确原因（而非笼统的加载失败）。
+        for f in [DET, CLS, rec, keys, "configs.txt"] {
+            if !models.join(f).is_file() {
+                return Err(format!(
+                    "OCR 引擎缺少模型文件 models/{f}（可能被安全软件隔离或安装不完整，请重新安装 OCR 引擎）"
+                ));
+            }
+        }
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().min(8))
             .unwrap_or(4);
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&dir)
-            .args([
-                format!("--models={}", models.display()),
-                format!("--det={DET}"),
-                format!("--cls={CLS}"),
-                format!("--rec={rec}"),
-                format!("--keys={keys}"),
-                "--ensureAscii=1".to_owned(),
-                format!("--numThread={threads}"),
-                "--maxSideLen=4096".to_owned(),
-                "--doAngle=1".to_owned(),
-            ])
+            .args(start_args(rec, keys, threads))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -494,22 +511,57 @@ impl Ocr {
         let mut child = cmd.spawn().map_err(|e| format!("启动 OCR 引擎失败：{e}"))?;
         let stdin = child.stdin.take().ok_or("OCR 引擎管道建立失败")?;
         let stdout = child.stdout.take().ok_or("OCR 引擎管道建立失败")?;
+        let mut stderr = child.stderr.take();
         let mut reader = BufReader::new(stdout);
         // 握手：等 "OCR init completed."
         let mut ready = false;
+        let mut seen: Vec<String> = Vec::new();
         for _ in 0..8 {
             let mut line = String::new();
             if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
                 break;
             }
-            if line.contains("init completed") || line.contains("加载完成") {
+            let t = line.trim().to_owned();
+            if !t.is_empty() {
+                seen.push(t.clone());
+            }
+            if t.contains("init completed") || t.contains("加载完成") {
                 ready = true;
                 break;
             }
         }
         if !ready {
+            let status = child.try_wait().ok().flatten();
             let _ = child.kill();
-            return Err("OCR 引擎加载失败（缺少模型文件或被安全软件隔离）".to_owned());
+            let _ = child.wait();
+            let err_tail = stderr
+                .as_mut()
+                .map(|e| {
+                    use std::io::Read;
+                    let mut s = String::new();
+                    let _ = e.read_to_string(&mut s);
+                    s
+                })
+                .unwrap_or_default();
+            crate::diag::log(
+                "ocr",
+                &format!(
+                    "OCR 引擎握手失败：目录={} 退出状态={:?} 输出={:?} stderr={:?}",
+                    dir.display(),
+                    status,
+                    seen,
+                    err_tail.trim()
+                ),
+            );
+            let code = status.and_then(|s| s.code()).unwrap_or(-1);
+            return Err(if code == 0xC0000409_u32 as i32 {
+                "OCR 引擎加载失败（引擎进程异常退出，可能被安全软件拦截；详情见诊断日志）"
+                    .to_owned()
+            } else if code > 0 {
+                format!("OCR 引擎加载失败（退出码 {code}，可能缺少模型文件或被安全软件隔离；详情见诊断日志）")
+            } else {
+                "OCR 引擎加载失败（缺少模型文件或被安全软件隔离；详情见诊断日志）".to_owned()
+            });
         }
         Ok(Self {
             child,
@@ -747,6 +799,34 @@ mod tests {
         let out = format!("SHA256 的 x.zip 哈希:\n{hash}\nCertUtil: -hashfile 命令成功完成。\n");
         assert_eq!(parse_certutil_hash(&out).as_deref(), Some(hash.as_str()));
         assert!(parse_certutil_hash("SHA1 的 x.exe 哈希:\n0123\n完成").is_none());
+    }
+
+    #[test]
+    fn 引擎参数使用相对模型路径() {
+        let args = start_args("rec_ch_PP-OCRv4_infer.onnx", "dict_chinese.txt", 4);
+        // 模型路径必须是相对路径：绝对路径若含中文（安装目录「浩玥工具箱」）会让引擎启动崩溃
+        assert!(args.iter().any(|a| a == "--models=models"), "{args:?}");
+        for a in &args {
+            assert!(
+                !a.contains(":\\") && !a.contains(":/"),
+                "不应出现绝对路径：{a}"
+            );
+        }
+        for expect in [
+            "--det=ch_PP-OCRv3_det_infer.onnx",
+            "--cls=ch_ppocr_mobile_v2.0_cls_infer.onnx",
+            "--rec=rec_ch_PP-OCRv4_infer.onnx",
+            "--keys=dict_chinese.txt",
+            "--numThread=4",
+        ] {
+            assert!(
+                args.iter().any(|a| a == expect),
+                "缺少参数 {expect}：{args:?}"
+            );
+        }
+        let en = start_args("rec_en_PP-OCRv3_infer.onnx", "dict_en.txt", 8);
+        assert!(en.iter().any(|a| a == "--rec=rec_en_PP-OCRv3_infer.onnx"));
+        assert!(en.iter().any(|a| a == "--keys=dict_en.txt"));
     }
 
     #[test]

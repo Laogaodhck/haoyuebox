@@ -10,7 +10,7 @@ OCR 使用 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取�
 首次使用时[按需下载](https://github.com/Laogaodhck/haoyuebox/releases/download/ocr-engine-2.1.5/haoyue-ocr-engine-2.1.5.zip)
 后离线运行，无内置 Tesseract 回退。
 
-当前版本：**[v2.0.3](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.3)**（2026-12-25）
+当前版本：**[v2.0.4](https://github.com/Laogaodhck/haoyuebox/releases/tag/v2.0.4)**（2026-12-25）
 
 ## 功能
 
@@ -31,13 +31,13 @@ OCR 使用 [RapidOCR](https://github.com/hiroi-sora/RapidOCR-json) 引擎（取�
 
 ### 安装与升级
 
-从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载（Windows 10/11 64 位），当前版本 **v2.0.3**：
+从 [Releases](https://github.com/Laogaodhck/haoyuebox/releases) 下载（Windows 10/11 64 位），当前版本 **v2.0.4**：
 
-- [`haoyue-toolbox-Setup-2.0.3.exe`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.3/haoyue-toolbox-Setup-2.0.3.exe)：
+- [`haoyue-toolbox-Setup-2.0.4.exe`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.4/haoyue-toolbox-Setup-2.0.4.exe)：
   NSIS 安装版，可选安装目录、创建桌面快捷方式，装到 `%LOCALAPPDATA%\Programs\浩玥工具箱`（用户级，不写系统目录）
-- [`haoyue-toolbox-2.0.3-portable.zip`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.3/haoyue-toolbox-2.0.3-portable.zip)：
+- [`haoyue-toolbox-2.0.4-portable.zip`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.4/haoyue-toolbox-2.0.4-portable.zip)：
   免安装便携包（exe + `models/` + `bin/`）
-- [`SHA256SUMS.txt`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.3/SHA256SUMS.txt)：
+- [`SHA256SUMS.txt`](https://github.com/Laogaodhck/haoyuebox/releases/download/v2.0.4/SHA256SUMS.txt)：
   发布资产 SHA-256 校验和，下载后可执行 `sha256sum -c SHA256SUMS.txt` 校验完整性
 
 **应用内更新**：设置 → 检查更新，手动触发（联网仅发生在点击后），只匹配
@@ -72,7 +72,7 @@ OCR 引擎不打包进安装包，首次使用时按需获取：
 
 ```bash
 cargo check --manifest-path native/Cargo.toml --all-targets
-cargo test  --manifest-path native/Cargo.toml --workspace   # haoyue-core 72 项 + haoyue-app 54 项（部分需本机 OCR 引擎 / Office）
+cargo test  --manifest-path native/Cargo.toml --workspace   # haoyue-core 72 项 + haoyue-app 55 项（部分需本机 OCR 引擎 / Office）
 cargo run   --manifest-path native/Cargo.toml -p haoyue-app
 cargo build --release --manifest-path native/Cargo.toml -p haoyue-app
 powershell -ExecutionPolicy Bypass -File native/build-release.ps1   # → release-rust/（便携 zip + 安装包）
